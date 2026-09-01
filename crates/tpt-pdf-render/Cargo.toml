@@ -1,0 +1,20 @@
+[package]
+name = "tpt-pdf-render"
+version = "0.1.0"
+edition = "2021"
+description = "Pixel-perfect PDF rendering engine with font and graphics pipeline"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+tpt-pdf-core = { path = "../tpt-pdf-core" }
+tpt-pdf-intelligence = { path = "../tpt-pdf-intelligence" }
+lyon = "1"
+tiny-skia = "0.11"
+image = { version = "0.24", default-features = false }
+thiserror = "1"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"

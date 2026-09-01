@@ -1,0 +1,19 @@
+# Rust build artifacts
+/target
+**/target
+
+# Cargo lockfile (library workspace — not committed; viewer bin's lock is reproducible from Cargo.toml)
+Cargo.lock
+
+# Editor/IDE
+.vscode/
+.idea/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Misc
+*.pdb
+*.log

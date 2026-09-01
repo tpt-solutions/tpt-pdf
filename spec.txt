@@ -1,0 +1,922 @@
+# tpt-pdf Design Specification
+
+## Mission
+
+Build a complete, production-ready PDF processing library in pure Rust that provides:
+- **Content Intelligence**: Layout-aware text extraction, table detection, format conversion
+- **Pixel-Perfect Rendering**: Viewer-quality rendering for screen and print production
+- **PDF Generation**: Create PDFs with font subsetting, digital signatures, and PDF/A compliance
+- **Zero GPL Dependencies**: Every component is MIT or 0BSD licensed
+
+This is not a partial implementation. This specification covers the complete PDF processing stack from basic text extraction to pixel-perfect rendering for print production.
+
+---
+
+## Architecture Overview
+┌─────────────────────────────────────────────────────────────────┐
+│ tpt-pdf-viewer (Optional GUI Layer) │
+│ - Window management (winit) │
+│ - GPU-accelerated rendering (wgpu) │
+│ - Interactive features (zoom, pan, search, annotations) │
+├─────────────────────────────────────────────────────────────────┤
+│ tpt-pdf-render (Pixel-Perfect Rendering Engine) │
+│ - PDF operator execution engine (bytecode interpreter) │
+│ - Font rendering pipeline (TrueType hinting, subpixel) │
+│ - Color management (ICC profiles, CMYK, spot colors) │
+│ - Image decoding (JPEG, JPEG2000, JBIG2, CCITT) │
+│ - Graphics pipeline (paths, transparency, patterns, clipping) │
+│ - Output targets (screen bitmap, PostScript, high-DPI print) │
+├─────────────────────────────────────────────────────────────────┤
+│ tpt-pdf-intelligence (Content Analysis) │
+│ - Content stream parser (PDF operator AST) │
+│ - Layout-aware text extraction (columns, reading order) │
+│ - Algorithmic table detection (grid analysis) │
+│ - Font subsetting (TrueType/OpenType reduction) │
+│ - Format conversion (PDF ↔ Markdown/HTML/JSON) │
+├─────────────────────────────────────────────────────────────────┤
+│ tpt-pdf-generation (PDF Creation) │
+│ - Document builder API │
+│ - Font embedding and subsetting │
+│ - Digital signatures (PKCS#7) │
+│ - PDF/A and PDF/UA compliance │
+├─────────────────────────────────────────────────────────────────┤
+│ tpt-pdf-core (Foundation) │
+│ - PDF object model (dictionaries, arrays, streams) │
+│ - Cross-reference table parsing │
+│ - Compression (FlateDecode, LZW, ASCII85) │
+│ - Encryption/decryption (RC4, AES) │
+│ - Incremental updates │
+├─────────────────────────────────────────────────────────────────┤
+│ lopdf (External Dependency - MIT Licensed) │
+│ - Low-level object manipulation │
+└─────────────────────────────────────────────────────────────────┘
+
+
+---
+
+## Module Specifications
+
+### 1. tpt-pdf-core (Foundation Layer)
+
+**Purpose**: Low-level PDF object model and file format handling.
+
+**Dependencies**: `lopdf` (MIT), `tpt-mit-deflate`, `tpt-mit-hash`
+
+**License**: MIT
+
+#### Core Types
+
+```rust
+pub struct PdfDocument {
+    pub version: PdfVersion,
+    pub trailer: Dictionary,
+    pub pages: Vec<PageRef>,
+    pub catalog: Catalog,
+}
+
+pub struct Page {
+    pub number: usize,
+    pub media_box: Rect,
+    pub crop_box: Option<Rect>,
+    pub rotate: u16,
+    pub resources: ResourceDictionary,
+    pub contents: Vec<StreamRef>,
+    pub annotations: Vec<Annotation>,
+}
+
+pub enum PdfObject {
+    Null,
+    Boolean(bool),
+    Integer(i64),
+    Real(f64),
+    Name(String),
+    String(PdfString),
+    Array(Vec<PdfObject>),
+    Dictionary(Dictionary),
+    Stream(Stream),
+    Reference(ObjRef),
+}
+
+pub struct Stream {
+    pub dictionary: Dictionary,
+    pub data: Vec<u8>,
+    pub filters: Vec<Filter>,
+}
+
+pub enum Filter {
+    FlateDecode,
+    LzwDecode,
+    Ascii85Decode,
+    AsciiHexDecode,
+    Jbig2Decode,
+    JpxDecode,
+    Crypt,
+}
+
+Core API
+
+impl PdfDocument {
+    pub fn load(data: &[u8]) -> Result<Self, PdfError>;
+    pub fn load_from_file(path: &Path) -> Result<Self, PdfError>;
+    pub fn save(&self, writer: &mut impl Write) -> Result<(), PdfError>;
+    pub fn page_count(&self) -> usize;
+    pub fn get_page(&self, number: usize) -> Result<Page, PdfError>;
+    pub fn catalog(&self) -> &Catalog;
+}
+
+impl Page {
+    pub fn extract_content_streams(&self) -> Result<Vec<ContentStream>, PdfError>;
+    pub fn get_resources(&self) -> &ResourceDictionary;
+    pub fn media_box(&self) -> &Rect;
+}
+
+Compression Support
+
+pub fn decode_stream(stream: &Stream) -> Result<Vec<u8>, PdfError> {
+    let mut data = stream.data.clone();
+    for filter in &stream.filters {
+        data = match filter {
+            Filter::FlateDecode => tpt_mit_deflate::decompress(&data)?,
+            Filter::LzwDecode => lzw_decode(&data)?,
+            Filter::Ascii85Decode => ascii85_decode(&data)?,
+            Filter::AsciiHexDecode => ascii_hex_decode(&data)?,
+            Filter::Jbig2Decode => jbig2_decode(&data)?,
+            Filter::JpxDecode => jpx_decode(&data)?,
+            Filter::Crypt => decrypt(&data, &stream.dictionary)?,
+        };
+    }
+    Ok(data)
+}
+
+Encryption Support
+
+pub struct Encryption {
+    pub version: EncryptionVersion,
+    pub revision: u16,
+    pub key_length: u16,
+    pub owner_password: Vec<u8>,
+    pub user_password: Vec<u8>,
+    pub permissions: u32,
+}
+
+pub fn decrypt_document(doc: &mut PdfDocument, password: &str) -> Result<(), PdfError>;
+pub fn encrypt_document(doc: &mut PdfDocument, password: &str, permissions: u32) -> Result<(), PdfError>;
+
+2. tpt-pdf-intelligence (Content Analysis Layer)
+Purpose: Extract structured content from PDFs with layout awareness.
+Dependencies: tpt-pdf-core, tpt-mit-alloc
+License: MIT
+Content Stream Parser
+
+pub struct ContentStream {
+    pub operators: Vec<PdfOperator>,
+    pub resources: ResourceDictionary,
+}
+
+pub enum PdfOperator {
+    // Text operators
+    BeginText,
+    EndText,
+    SetFontAndSize(FontRef, f64),
+    SetTextLeading(f64),
+    SetTextMatrix(f64, f64, f64, f64, f64, f64),
+    MoveTextPosition(f64, f64),
+    ShowText(TextString),
+    ShowTextWithPositioning(Vec<TextElement>),
+    SetCharacterSpacing(f64),
+    SetWordSpacing(f64),
+    SetHorizontalScaling(f64),
+    SetTextRise(f64),
+    
+    // Graphics state operators
+    SaveState,
+    RestoreState,
+    ConcatenateMatrix(f64, f64, f64, f64, f64, f64),
+    SetLineWidth(f64),
+    SetLineCap(LineCap),
+    SetLineJoin(LineJoin),
+    SetMiterLimit(f64),
+    SetLineDashPattern(Vec<f64>, f64),
+    SetRenderingIntent(RenderingIntent),
+    SetFlatness(f64),
+    
+    // Path construction operators
+    MoveTo(f64, f64),
+    LineTo(f64, f64),
+    CurveTo(f64, f64, f64, f64, f64, f64),
+    CurveToV(f64, f64, f64, f64),
+    CurveToY(f64, f64, f64, f64),
+    Rectangle(f64, f64, f64, f64),
+    ClosePath,
+    
+    // Path painting operators
+    Stroke,
+    Fill(FillRule),
+    FillAndStroke(FillRule),
+    EndPath,
+    
+    // Clipping operators
+    Clip(FillRule),
+    EvenOddClip,
+    
+    // Color operators
+    SetFillColorSpace(ColorSpace),
+    SetStrokeColorSpace(ColorSpace),
+    SetFillColor(Color),
+    SetStrokeColor(Color),
+    SetFillColorAndStroke(Color, Color),
+    
+    // Shading operators
+    Shade(ShadingRef),
+    
+    // Inline image operators
+    BeginInlineImage,
+    InlineImageData(Vec<u8>),
+    EndInlineImage,
+    
+    // XObject operators
+    DrawXObject(XObjectRef),
+    
+    // Marked content operators
+    BeginMarkedContent(Tag),
+    BeginMarkedContentWithProperties(Tag, Dictionary),
+    EndMarkedContent,
+}
+
+pub fn parse_content_stream(data: &[u8], resources: &ResourceDictionary) -> Result<ContentStream, PdfError>;
+
+Layout-Aware Text Extraction
+
+pub struct TextExtractor {
+    pub column_detection: bool,
+    pub table_detection: bool,
+    pub preserve_formatting: bool,
+    pub reading_order: ReadingOrder,
+}
+
+pub enum ReadingOrder {
+    LeftToRight,
+    RightToLeft,
+    TopToBottom,
+}
+
+impl TextExtractor {
+    pub fn new() -> Self;
+    pub fn with_column_detection(mut self, enabled: bool) -> Self;
+    pub fn with_table_detection(mut self, enabled: bool) -> Self;
+    pub fn with_formatting(mut self, enabled: bool) -> Self;
+    
+    pub fn extract_to_string(&self, page: &Page) -> Result<String, PdfError>;
+    pub fn extract_to_markdown(&self, page: &Page) -> Result<String, PdfError>;
+    pub fn extract_to_html(&self, page: &Page) -> Result<String, PdfError>;
+    pub fn extract_tables(&self, page: &Page) -> Result<Vec<Table>, PdfError>;
+}
+
+pub struct TextBlock {
+    pub text: String,
+    pub bbox: Rect,
+    pub font: FontRef,
+    pub font_size: f64,
+    pub is_bold: bool,
+    pub is_italic: bool,
+}
+
+pub struct Table {
+    pub bbox: Rect,
+    pub rows: Vec<Vec<TableCell>>,
+    pub has_header: bool,
+}
+
+pub struct TableCell {
+    pub text: String,
+    pub bbox: Rect,
+    pub row_span: usize,
+    pub col_span: usize,
+}
+
+Algorithmic Table Detection
+
+pub struct TableDetector {
+    pub min_row_gap: f64,
+    pub min_col_gap: f64,
+    pub alignment_tolerance: f64,
+    pub min_cells: usize,
+}
+
+impl TableDetector {
+    pub fn new() -> Self;
+    pub fn detect(&self, text_blocks: &[TextBlock]) -> Vec<Table>;
+}
+
+// Algorithm:
+// 1. Cluster text blocks by Y-coordinate (rows)
+// 2. Detect vertical alignment patterns (columns)
+// 3. Identify grid structures (consistent gaps)
+// 4. Extract cell content based on spatial boundaries
+
+Font Subsetting
+
+pub struct FontSubsetter;
+
+impl FontSubsetter {
+    pub fn subset(&self, font: &OpenTypeFont, used_glyphs: &[GlyphId]) -> Result<Vec<u8>, PdfError>;
+}
+
+// Reduces a 10MB OpenType font to the 50KB subset actually used in the document
+// Parses OpenType structure, extracts only used glyphs, updates font tables
+
+Format Conversion
+
+pub struct FormatConverter;
+
+impl FormatConverter {
+    pub fn pdf_to_markdown(doc: &PdfDocument) -> Result<String, PdfError>;
+    pub fn pdf_to_html(doc: &PdfDocument) -> Result<String, PdfError>;
+    pub fn pdf_to_json(doc: &PdfDocument) -> Result<serde_json::Value, PdfError>;
+    pub fn pdf_to_text(doc: &PdfDocument) -> Result<String, PdfError>;
+}
+
+3. tpt-pdf-render (Pixel-Perfect Rendering Engine)
+Purpose: Render PDFs to bitmap images with pixel-perfect accuracy for viewers and print production.
+Dependencies: tpt-pdf-core, tpt-pdf-intelligence, lyon (MIT), tiny-skia (MIT), image (MIT)
+License: MIT
+PDF Operator Execution Engine
+
+pub struct GraphicsState {
+    pub ctm: Matrix,              // Current transformation matrix
+    pub line_width: f64,
+    pub line_cap: LineCap,
+    pub line_join: LineJoin,
+    pub miter_limit: f64,
+    pub dash_pattern: DashPattern,
+    pub rendering_intent: RenderingIntent,
+    pub flatness: f64,
+    pub fill_color_space: ColorSpace,
+    pub stroke_color_space: ColorSpace,
+    pub fill_color: Color,
+    pub stroke_color: Color,
+    pub font: FontRef,
+    pub font_size: f64,
+    pub character_spacing: f64,
+    pub word_spacing: f64,
+    pub horizontal_scaling: f64,
+    pub text_leading: f64,
+    pub text_rendering_mode: TextRenderingMode,
+    pub text_rise: f64,
+    pub text_matrix: Matrix,
+    pub text_line_matrix: Matrix,
+}
+
+pub struct RenderingContext {
+    pub graphics_state_stack: Vec<GraphicsState>,
+    pub current_path: Path,
+    pub clipping_path: Option<Path>,
+    pub transparency_group: Option<TransparencyGroup>,
+}
+
+pub struct OperatorExecutor {
+    pub context: RenderingContext,
+    pub resources: ResourceDictionary,
+}
+
+impl OperatorExecutor {
+    pub fn execute(&mut self, operators: &[PdfOperator], target: &mut RenderTarget) -> Result<(), PdfError>;
+}
+
+Font Rendering Pipeline
+
+pub struct FontRenderer {
+    pub font: Font,
+    pub hinting: HintingMode,
+    pub subpixel: SubpixelMode,
+}
+
+pub enum HintingMode {
+    None,
+    Slight,
+    Medium,
+    Full,
+}
+
+pub enum SubpixelMode {
+    None,
+    Rgb,
+    Bgr,
+    Vrgb,
+    Vbgr,
+}
+
+impl FontRenderer {
+    pub fn render_glyph(&self, glyph_id: GlyphId, size: f64, transform: &Matrix) -> Result<GlyphBitmap, PdfError>;
+    pub fn render_text(&self, text: &str, size: f64, transform: &Matrix) -> Result<TextBitmap, PdfError>;
+}
+
+pub struct GlyphBitmap {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,  // Grayscale or RGBA
+    pub origin: Point,
+}
+
+// TrueType hinting implementation from OpenType spec
+// Subpixel rendering for smooth text at small sizes
+
+Color Management
+
+pub enum ColorSpace {
+    DeviceGray,
+    DeviceRGB,
+    DeviceCMYK,
+    CalGray(CalGrayParams),
+    CalRGB(CalRGBParams),
+    Lab(LabParams),
+    ICCBased(IccProfile),
+    Pattern(PatternRef),
+    Separation(String, ColorSpace, Function),
+    DeviceN(Vec<String>, ColorSpace, Function),
+    Indexed(ColorSpace, Vec<Color>),
+}
+
+pub struct IccProfile {
+    pub data: Vec<u8>,
+    pub color_space: ColorSpaceType,
+    pub rendering_intent: RenderingIntent,
+}
+
+pub struct ColorManager {
+    pub profiles: HashMap<String, IccProfile>,
+}
+
+impl ColorManager {
+    pub fn convert_color(&self, color: &Color, from: &ColorSpace, to: &ColorSpace) -> Result<Color, PdfError>;
+    pub fn load_icc_profile(&mut self, data: &[u8]) -> Result<(), PdfError>;
+}
+
+// ICC profile parsing and color conversion
+// CMYK to RGB conversion for screen display
+// Spot color (Separation/DeviceN) handling
+
+Image Decoding
+
+pub enum ImageFormat {
+    Jpeg,
+    Jpeg2000,
+    Jbig2,
+    CcittFax,
+    Flate,
+    Lzw,
+    Raw,
+}
+
+pub struct ImageDecoder;
+
+impl ImageDecoder {
+    pub fn decode(&self, data: &[u8], format: ImageFormat, params: &ImageParams) -> Result<Image, PdfError>;
+}
+
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub color_space: ColorSpace,
+    pub bits_per_component: u8,
+    pub data: Vec<u8>,
+}
+
+// Uses pure-Rust decoders:
+// - image crate (MIT) for JPEG, PNG
+// - jpeg2k (MIT) for JPEG2000
+// - jbig2 (MIT) for JBIG2
+// - tpt-mit-deflate for Flate
+
+Graphics Pipeline
+
+pub struct GraphicsPipeline {
+    pub path_tessellator: PathTessellator,
+    pub rasterizer: Rasterizer,
+    pub blender: Blender,
+}
+
+pub struct PathTessellator;
+
+impl PathTessellator {
+    pub fn tessellate_fill(&self, path: &Path, fill_rule: FillRule) -> Vec<Triangle>;
+    pub fn tessellate_stroke(&self, path: &Path, stroke_style: &StrokeStyle) -> Vec<Triangle>;
+}
+
+pub struct Rasterizer;
+
+impl Rasterizer {
+    pub fn rasterize(&self, triangles: &[Triangle], bounds: Rect) -> Bitmap;
+    pub fn anti_alias(&self, bitmap: &mut Bitmap);
+}
+
+pub struct Blender;
+
+impl Blender {
+    pub fn blend(&self, src: &Bitmap, dst: &mut Bitmap, mode: BlendMode, opacity: f64);
+}
+
+pub enum BlendMode {
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+// Uses lyon (MIT) for path tessellation
+// Uses tiny-skia (MIT) for rasterization
+// Implements all PDF blend modes and transparency groups
+
+Render Targets
+
+pub trait RenderTarget {
+    fn width(&self) -> u32;
+    fn height(&self) -> u32;
+    fn draw_image(&mut self, image: &Image, transform: &Matrix);
+    fn draw_path(&mut self, path: &Path, fill: Option<&Color>, stroke: Option<&Color>);
+    fn draw_text(&mut self, text: &str, font: &Font, size: f64, transform: &Matrix, color: &Color);
+    fn set_clip(&mut self, path: &Path);
+    fn clear_clip(&mut self);
+}
+
+pub struct BitmapRenderTarget {
+    pub bitmap: Bitmap,
+    pub dpi: f64,
+}
+
+impl RenderTarget for BitmapRenderTarget {
+    // Implement all methods
+}
+
+pub struct PostScriptRenderTarget {
+    pub writer: Box<dyn Write>,
+}
+
+impl RenderTarget for PostScriptRenderTarget {
+    // Generate PostScript output for printers
+}
+
+pub struct HighDpiRenderTarget {
+    pub bitmap: Bitmap,
+    pub scale_factor: f64,  // 2.0 for Retina, 3.0 for 4K
+}
+
+impl RenderTarget for HighDpiRenderTarget {
+    // Render at high DPI for crisp output
+}
+
+Page Rendering
+
+pub struct PageRenderer {
+    pub executor: OperatorExecutor,
+    pub font_renderer: FontRenderer,
+    pub color_manager: ColorManager,
+    pub image_decoder: ImageDecoder,
+    pub graphics_pipeline: GraphicsPipeline,
+}
+
+impl PageRenderer {
+    pub fn render_to_bitmap(&self, page: &Page, dpi: f64) -> Result<Bitmap, PdfError>;
+    pub fn render_to_postscript(&self, page: &Page, writer: &mut impl Write) -> Result<(), PdfError>;
+    pub fn render_to_image(&self, page: &Page, format: ImageFormat) -> Result<Vec<u8>, PdfError>;
+}
+
+pub struct Bitmap {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,  // RGBA
+}
+
+impl Bitmap {
+    pub fn save_as_png(&self, path: &Path) -> Result<(), PdfError>;
+    pub fn save_as_jpeg(&self, path: &Path, quality: u8) -> Result<(), PdfError>;
+}
+
+4. tpt-pdf-generation (PDF Creation Layer)
+Purpose: Create new PDF documents from scratch.
+Dependencies: tpt-pdf-core, tpt-mit-hash
+License: MIT
+Document Builder API
+
+pub struct PdfBuilder {
+    pub document: PdfDocument,
+}
+
+impl PdfBuilder {
+    pub fn new() -> Self;
+    pub fn add_page(&mut self, page: PageBuilder) -> &mut Self;
+    pub fn set_metadata(&mut self, metadata: DocumentMetadata) -> &mut Self;
+    pub fn build(&self) -> Result<PdfDocument, PdfError>;
+}
+
+pub struct PageBuilder {
+    pub size: PageDimension,
+    pub content: Vec<ContentElement>,
+}
+
+impl PageBuilder {
+    pub fn new() -> Self;
+    pub fn size(mut self, size: PageDimension) -> Self;
+    pub fn text(mut self, text: &str, style: TextStyle) -> Self;
+    pub fn image(mut self, image: ImageData, position: Point) -> Self;
+    pub fn line(mut self, start: Point, end: Point, style: LineStyle) -> Self;
+    pub fn rectangle(mut self, rect: Rect, style: ShapeStyle) -> Self;
+    pub fn table(mut self, table: TableBuilder) -> Self;
+}
+
+pub enum PageDimension {
+    A4,
+    Letter,
+    Legal,
+    Custom(f64, f64),
+}
+
+pub struct TextStyle {
+    pub font: FontRef,
+    pub size: f64,
+    pub color: Color,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+pub struct TableBuilder {
+    pub headers: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub style: TableStyle,
+}
+
+Font Embedding
+
+pub struct FontEmbedder;
+
+impl FontEmbedder {
+    pub fn embed_ttf(&self, font_data: &[u8], subset: bool) -> Result<FontRef, PdfError>;
+    pub fn embed_type1(&self, font_data: &[u8]) -> Result<FontRef, PdfError>;
+    pub fn embed_cid_font(&self, font_data: &[u8]) -> Result<FontRef, PdfError>;
+}
+
+// Font subsetting reduces file size by embedding only used glyphs
+
+Digital Signatures
+
+pub struct DigitalSigner {
+    pub certificate: X509Certificate,
+    pub private_key: PrivateKey,
+}
+
+impl DigitalSigner {
+    pub fn sign(&self, doc: &mut PdfDocument) -> Result<(), PdfError>;
+    pub fn verify(&self, doc: &PdfDocument) -> Result<SignatureStatus, PdfError>;
+}
+
+pub struct SignatureStatus {
+    pub is_valid: bool,
+    pub signer: String,
+    pub timestamp: DateTime,
+    pub certificate_chain: Vec<X509Certificate>,
+}
+
+// Implements PKCS#7 signature generation
+// Uses tpt-mit-hash for SHA-256 hashing
+
+PDF/A Compliance
+
+pub struct PdfAValidator;
+
+impl PdfAValidator {
+    pub fn validate(&self, doc: &PdfDocument, conformance: PdfAConformance) -> Result<ValidationReport, PdfError>;
+    pub fn make_compliant(&self, doc: &mut PdfDocument, conformance: PdfAConformance) -> Result<(), PdfError>;
+}
+
+pub enum PdfAConformance {
+    PdfA1B,
+    PdfA2B,
+    PdfA3B,
+    PdfA1A,
+    PdfA2A,
+    PdfA3A,
+}
+
+pub struct ValidationReport {
+    pub is_valid: bool,
+    pub errors: Vec<ValidationError>,
+    pub warnings: Vec<ValidationWarning>,
+}
+
+// Validates against ISO 19005 (PDF/A) requirements
+// Ensures fonts are embedded, colors are device-independent, etc.
+
+PDF/UA Compliance (Accessibility)
+
+pub struct PdfUAValidator;
+
+impl PdfUAValidator {
+    pub fn validate(&self, doc: &PdfDocument) -> Result<ValidationReport, PdfError>;
+    pub fn make_accessible(&self, doc: &mut PdfDocument) -> Result<(), PdfError>;
+}
+
+// Validates against ISO 14289 (PDF/UA) requirements
+// Ensures proper tagging, reading order, alt text for images
+
+5. tpt-pdf-viewer (Optional GUI Layer)
+Purpose: Build a complete PDF viewer application.
+Dependencies: tpt-pdf-render, winit (MIT), wgpu (MIT)
+License: MIT
+Window Management
+
+pub struct PdfViewer {
+    pub window: Window,
+    pub renderer: GpuRenderer,
+    pub document: PdfDocument,
+    pub current_page: usize,
+    pub zoom_level: f64,
+    pub scroll_offset: Point,
+}
+
+impl PdfViewer {
+    pub fn new(document: PdfDocument) -> Result<Self, PdfError>;
+    pub fn run(&mut self) -> Result<(), PdfError>;
+}
+
+// Uses winit (MIT) for window management
+// Uses wgpu (MIT) for GPU-accelerated rendering
+
+Interactive Features
+
+pub struct InteractiveFeatures {
+    pub zoom: ZoomController,
+    pub pan: PanController,
+    pub search: SearchController,
+    pub bookmarks: BookmarkController,
+    pub annotations: AnnotationController,
+}
+
+pub struct ZoomController;
+
+impl ZoomController {
+    pub fn zoom_in(&mut self);
+    pub fn zoom_out(&mut self);
+    pub fn zoom_to_fit(&mut self);
+    pub fn zoom_to_width(&mut self);
+}
+
+pub struct SearchController;
+
+impl SearchController {
+    pub fn search(&self, query: &str) -> Vec<SearchResult>;
+    pub fn next_result(&mut self);
+    pub fn previous_result(&mut self);
+}
+
+pub struct AnnotationController;
+
+impl AnnotationController {
+    pub fn add_highlight(&mut self, rect: Rect, color: Color);
+    pub fn add_underline(&mut self, rect: Rect, color: Color);
+    pub fn add_note(&mut self, position: Point, text: &str);
+    pub fn remove_annotation(&mut self, id: AnnotationId);
+}
+
+Form Filling
+
+pub struct FormFiller;
+
+impl FormFiller {
+    pub fn get_fields(&self, doc: &PdfDocument) -> Vec<FormField>;
+    pub fn set_field_value(&self, doc: &mut PdfDocument, field_name: &str, value: &str) -> Result<(), PdfError>;
+    pub fn flatten_form(&self, doc: &mut PdfDocument) -> Result<(), PdfError>;
+}
+
+pub enum FormField {
+    TextField { name: String, value: String, max_length: Option<usize> },
+    Checkbox { name: String, checked: bool },
+    RadioButton { name: String, selected: Option<String> },
+    Dropdown { name: String, options: Vec<String>, selected: Option<String> },
+    Button { name: String, action: Option<FormAction> },
+}
+
+Implementation Roadmap
+Phase 1: Core Foundation (Months 1-3)
+Deliverables:
+tpt-pdf-core with complete PDF object model
+Compression support (FlateDecode, LZW, ASCII85)
+Basic encryption/decryption
+Integration with lopdf
+Milestone: Can load, parse, and save any PDF file
+Phase 2: Content Intelligence (Months 4-6)
+Deliverables:
+tpt-pdf-intelligence content stream parser
+Layout-aware text extraction
+Algorithmic table detection
+Format conversion (PDF → Markdown/HTML/JSON)
+Milestone: Can extract structured text and tables from PDFs
+Phase 3: Basic Rendering (Months 7-9)
+Deliverables:
+tpt-pdf-render operator execution engine
+Basic font rendering (TrueType, no hinting)
+Simple color spaces (DeviceRGB, DeviceGray)
+JPEG image decoding
+Render to bitmap
+Milestone: Can render simple PDFs to PNG images
+Phase 4: Advanced Graphics (Months 10-12)
+Deliverables:
+Path tessellation and rasterization
+Transparency groups and blend modes
+Patterns and gradients
+Clipping paths
+Anti-aliasing
+Milestone: Can render PDFs with complex vector graphics
+Phase 5: Font Rendering Excellence (Months 13-15)
+Deliverables:
+TrueType hinting implementation
+Subpixel rendering
+Type 1 and CIDFont support
+Font subsetting
+Milestone: Pixel-perfect text rendering at all sizes
+Phase 6: Advanced Color & Images (Months 16-18)
+Deliverables:
+ICC profile parsing and color conversion
+CMYK and spot color support
+JPEG2000 and JBIG2 decoding
+CCITT fax decoding
+Milestone: Can render print-ready PDFs with complex color spaces
+Phase 7: PDF Generation (Months 19-21)
+Deliverables:
+tpt-pdf-generation document builder API
+Font embedding and subsetting
+Digital signatures (PKCS#7)
+PDF/A and PDF/UA compliance
+Milestone: Can create production-quality PDFs from scratch
+Phase 8: Print Production (Months 22-24)
+Deliverables:
+PostScript output
+High-DPI rendering (300 DPI, 600 DPI)
+Print marks and bleeds
+Color separation
+Milestone: Can send PDFs directly to printers with correct output
+Phase 9: Viewer Application (Months 25-27)
+Deliverables:
+tpt-pdf-viewer GUI application
+GPU-accelerated rendering
+Interactive features (zoom, pan, search, bookmarks)
+Form filling
+Annotations
+Milestone: Complete, standalone PDF viewer application
+Licensing Strategy
+Dependency Audit
+Component
+License
+Status
+lopdf
+MIT OR Apache-2.0
+✅ Use under MIT
+lyon
+MIT OR Apache-2.0
+✅ Use under MIT
+tiny-skia
+MIT OR Apache-2.0
+✅ Use under MIT
+image
+MIT
+✅ Safe
+jpeg2k
+MIT
+✅ Safe
+jbig2
+MIT
+✅ Safe
+winit
+MIT OR Apache-2.0
+✅ Use under MIT
+wgpu
+MIT OR Apache-2.0
+✅ Use under MIT
+Compliance Checks
+
+# Run cargo-deny to verify no GPL/Apache-only dependencies
+cargo deny check licenses
+
+# Configuration in deny.toml:
+[licenses]
+allow = ["MIT", "0BSD", "Zlib", "Unicode-DFS-2016"]
+deny = ["GPL-3.0", "AGPL-3.0"]
+
+Success Metrics
+Correctness: 100% pass rate on PDF specification test suites
+Performance: Render 100-page PDF in < 2 seconds on modern hardware
+Compatibility: Successfully render 95% of PDFs from real-world sources
+Features: Complete coverage of PDF 1.7 specification (ISO 32000-1)
+Licensing: Zero GPL or Apache-only dependencies in entire dependency tree

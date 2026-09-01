@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tpt-pdf-core",
+    "crates/tpt-pdf-intelligence",
+    "crates/tpt-pdf-render",
+    "crates/tpt-pdf-generation",
+    "crates/tpt-pdf-viewer",
+]
+
+[workspace.package]
+license = "MIT OR Apache-2.0"
+authors = ["TPT Solutions"]
+repository = "https://github.com/TPT-Solutions/tpt-pdf"
+
+[workspace.dependencies]
