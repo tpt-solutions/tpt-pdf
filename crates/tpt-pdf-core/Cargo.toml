@@ -11,7 +11,10 @@ repository.workspace = true
 lopdf = "0.33"
 thiserror = "1"
 serde = { version = "1", features = ["derive"] }
+flate2 = { version = "1", default-features = false, features = ["miniz_oxide"] }
+base64 = "0.22"
 
 [dev-dependencies]
 tempfile = "3"
 proptest = "1"
+criterion = { version = "0.5", features = ["html_reports"] }

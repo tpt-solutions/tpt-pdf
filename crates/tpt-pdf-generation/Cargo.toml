@@ -1,0 +1,20 @@
+[package]
+name = "tpt-pdf-generation"
+version = "0.1.0"
+edition = "2021"
+description = "PDF creation with font embedding, digital signatures, and compliance"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+tpt-pdf-core = { path = "../tpt-pdf-core" }
+thiserror = "1"
+serde = { version = "1", features = ["derive"] }
+rcgen = "0.13"
+x509-cert = "0.2"
+time = { version = "0.3", features = ["formatting"] }
+
+[dev-dependencies]
+tempfile = "3"
+criterion = { version = "0.5", features = ["html_reports"] }
