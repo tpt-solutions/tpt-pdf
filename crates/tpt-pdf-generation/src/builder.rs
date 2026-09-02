@@ -3,6 +3,8 @@ use std::io::Write;
 use tpt_pdf_core::object::Rect;
 use tpt_pdf_core::PdfDocument;
 
+use crate::font_program::{embed_true_type, FontProgram};
+
 #[derive(Default, Clone, Copy)]
 pub struct Color {
     pub r: f32,
@@ -330,6 +332,8 @@ pub struct PdfBuilder {
     next_id: u32,
     image_counter: u32,
     fonts: Vec<FontDescriptor>,
+    /// TrueType fonts to be embedded via the Type0 / CIDFontType2 hierarchy.
+    tt_fonts: Vec<(String, FontProgram)>,
 }
 
 #[derive(Clone)]
@@ -354,6 +358,7 @@ impl PdfBuilder {
             next_id: 1,
             image_counter: 0,
             fonts,
+            tt_fonts: Vec::new(),
         }
     }
 
@@ -376,6 +381,15 @@ impl PdfBuilder {
         }
     }
 
+    /// Register a TrueType font program to be embedded as Type0/CIDFontType2.
+    /// The font object graph (Type0 / CIDFont / FontDescriptor / FontFile2 /
+    /// ToUnicode CMap) is built by [`crate::embed_true_type`] during `build`.
+    /// `name` is the resource key under `/Resources/Font/<name>`.
+    pub fn add_embedded_ttf(&mut self, name: impl Into<String>, program: FontProgram) -> &mut Self {
+        self.tt_fonts.push((name.into(), program));
+        self
+    }
+
     pub fn build(mut self) -> crate::PdfResult<PdfDocument> {
         if self.pages.is_empty() {
             return Err(crate::PdfError::Parse(
@@ -384,6 +398,7 @@ impl PdfBuilder {
         }
 
         let fonts = std::mem::take(&mut self.fonts);
+        let tt_fonts = std::mem::take(&mut self.tt_fonts);
         let mut font_objects = Vec::new();
         for font in &fonts {
             let font_obj_id = self.next_object_id();
@@ -405,6 +420,11 @@ impl PdfBuilder {
                 .objects
                 .insert(font_obj_id, Object::Dictionary(font_dict));
             font_objects.push((font.name.clone(), font_obj_id));
+        }
+
+        for (name, program) in &tt_fonts {
+            let objs = embed_true_type(&mut self.document, &mut self.next_id, program)?;
+            font_objects.push((name.clone(), objs.type0));
         }
 
         let pages_id = self.next_object_id();

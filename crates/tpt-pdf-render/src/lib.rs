@@ -1,9 +1,11 @@
+pub mod cff;
 pub mod color;
 pub mod executor;
 pub mod font;
 pub mod image;
 pub mod page;
 pub mod pipeline;
+pub mod shading;
 pub mod target;
 
 pub use color::{Color, ColorManager, ColorSpace};
@@ -12,13 +14,18 @@ pub use executor::{
     TextRenderingMode,
 };
 pub use font::{
-    subset_font_for_text, Font, FontKind, FontRenderer, GlyphBitmap, GlyphId, HintingMode,
-    SubpixelMode,
+    subset_font_for_rendering, subset_font_for_text, Font, FontKind, FontRenderer, GlyphBitmap,
+    GlyphId, HintingMode, SubpixelMode,
 };
 pub use image::{Image, ImageDecoder, ImageFormat, ImageParams};
 pub use page::PageRenderer;
 pub use pipeline::{BlendMode, Blender, GraphicsPipeline, PathTessellator, Rasterizer};
+pub use cff::{interpret_cff_charstring, Outline, OutlineSegment};
+pub use shading::{
+    paint_shading_by_ref, render_pattern, render_shading, render_shading_into_target, PatternCache,
+};
 pub use target::{
-    Bitmap, BitmapRenderTarget, HighDpiRenderTarget, PostScriptRenderTarget, RenderTarget,
+    Bitmap, BitmapRenderTarget, HighDpiRenderTarget, PaintOptions, PostScriptRenderTarget,
+    RenderTarget,
 };
 pub use tpt_pdf_core::{PdfError, PdfResult};

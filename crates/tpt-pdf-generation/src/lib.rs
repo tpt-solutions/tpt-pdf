@@ -1,6 +1,7 @@
 mod builder;
 mod compliance;
 mod embedder;
+mod font_program;
 mod signer;
 
 pub use builder::{
@@ -12,5 +13,6 @@ pub use compliance::{
     ValidationWarning,
 };
 pub use embedder::{EmbeddedFont, FontEmbedder};
+pub use font_program::{embed_true_type, EmbeddedFontObjects, EmbeddedGlyph, FontProgram};
 pub use signer::{DigitalSigner, PrivateKey, SignatureStatus, X509Certificate};
 pub use tpt_pdf_core::{PdfError, PdfResult};

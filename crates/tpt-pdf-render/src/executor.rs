@@ -212,10 +212,16 @@ pub struct RenderingContext {
     pub subpath_start: (f64, f64),
     pub text_matrix: Matrix,
     pub text_line_matrix: Matrix,
-    /// When set, the current path is the active clip and `Stroke`/`Fill`/
-    /// `EndPath` should consume (intersect) the clip rather than paint. Cleared
-    /// on `Q` so the clip stack is correctly unwound.
-    pub pending_clip: bool,
+    /// When set, the current path is the active clip and the next
+    /// `Stroke`/`Fill`/`FillAndStroke`/`EndPath` should consume (install) the
+    /// clip rather than paint. Cleared after install. The flag is `None` for
+    /// non-zero, `Some(true)` for even-odd — captures the rule from the
+    /// `W`/`W*` operator so the subsequent `n` (end path) honours it.
+    pub pending_clip: Option<bool>,
+    /// Saved clip-stack depths corresponding to the entries in
+    /// `OperatorExecutor::state_stack`. A `Q` restores the clip stack to the
+    /// depth recorded at the matching `q`.
+    pub clip_depths: Vec<usize>,
 }
 
 /// Read-only access to the raw document needed to resolve resources
@@ -341,10 +347,18 @@ impl OperatorExecutor {
             SetTextRenderingMode(mode) => {
                 self.state.text_rendering_mode = TextRenderingMode::from_code(*mode)
             }
-            SaveState => self.state_stack.push(self.state.clone()),
+            SaveState => {
+                self.state_stack.push(self.state.clone());
+                self.context.clip_depths.push(target.clip_depth());
+            }
             RestoreState => {
                 if let Some(s) = self.state_stack.pop() {
                     self.state = s;
+                    if let Some(depth) = self.context.clip_depths.pop() {
+                        while target.clip_depth() > depth {
+                            target.pop_clip();
+                        }
+                    }
                 }
             }
             ConcatenateMatrix(a, b, c, d, e, f) => {
@@ -394,20 +408,50 @@ impl OperatorExecutor {
             }
             ClosePath => self.close_path(),
             Stroke => {
-                self.paint_stroke(target);
+                if let Some(eo) = self.context.pending_clip {
+                    target.push_clip(&self.context.current_path, eo, self.fill_paint_options());
+                } else {
+                    self.paint_stroke(target);
+                }
                 self.finish_path(target);
             }
             Fill(rule) => {
-                self.paint_fill(target, rule.0 == "EvenOdd");
+                if let Some(eo) = self.context.pending_clip {
+                    target.push_clip(
+                        &self.context.current_path,
+                        eo,
+                        self.fill_paint_options(),
+                    );
+                } else {
+                    self.paint_fill(target, rule.0 == "EvenOdd");
+                }
                 self.finish_path(target);
             }
             FillAndStroke(rule) => {
-                self.paint_fill(target, rule.0 == "EvenOdd");
-                self.paint_stroke(target);
+                if let Some(eo) = self.context.pending_clip {
+                    target.push_clip(
+                        &self.context.current_path,
+                        eo,
+                        self.fill_paint_options(),
+                    );
+                } else {
+                    self.paint_fill(target, rule.0 == "EvenOdd");
+                    self.paint_stroke(target);
+                }
                 self.finish_path(target);
             }
-            EndPath => self.finish_path(target),
-            Clip(_) | EvenOddClip => self.context.pending_clip = true,
+            EndPath => {
+                if let Some(eo) = self.context.pending_clip {
+                    target.push_clip(
+                        &self.context.current_path,
+                        eo,
+                        self.fill_paint_options(),
+                    );
+                }
+                self.finish_path(target);
+            }
+            Clip(rule) => self.context.pending_clip = Some(rule.0 == "EvenOdd"),
+            EvenOddClip => self.context.pending_clip = Some(true),
             SetFillColorSpace(cs) => self.state.fill_color_space = ColorSpace::from_name(&cs.0),
             SetStrokeColorSpace(cs) => self.state.stroke_color_space = ColorSpace::from_name(&cs.0),
             SetFillGray(g) => {
@@ -456,10 +500,19 @@ impl OperatorExecutor {
                         Color::from_components(&stroke.components, self.state.stroke_color_space);
                 }
             }
-            // Shading patterns, inline images and marked content are out of
-            // scope for basic rendering.
-            Shade(_)
-            | BeginInlineImage
+            // Shading patterns: sample the shading into a small image and
+            // draw it through the CTM. Inline images and marked content are
+            // not yet supported.
+            Shade(s) => {
+                crate::shading::paint_shading_by_ref(
+                    resources.doc,
+                    resources.dict,
+                    s,
+                    target,
+                    &self.state.ctm,
+                );
+            }
+            BeginInlineImage
             | InlineImageData(_)
             | EndInlineImage
             | BeginMarkedContent(_)
@@ -509,9 +562,29 @@ impl OperatorExecutor {
         self.context.current_point = self.context.subpath_start;
     }
 
+    fn fill_paint_options(&self) -> PaintOptions {
+        PaintOptions {
+            even_odd: false,
+            blend_mode: self.state.blend_mode.to_tiny_skia(),
+            opacity: self.state.fill_alpha,
+            anti_alias: true,
+        }
+    }
+
+    fn stroke_paint_options(&self) -> PaintOptions {
+        PaintOptions {
+            even_odd: false,
+            blend_mode: self.state.blend_mode.to_tiny_skia(),
+            opacity: self.state.stroke_alpha,
+            anti_alias: true,
+        }
+    }
+
     fn paint_fill(&mut self, target: &mut impl RenderTarget, even_odd: bool) {
         if !self.context.current_path.is_empty() {
-            target.fill_path(&self.context.current_path, self.state.fill_color, even_odd);
+            let mut opts = self.fill_paint_options();
+            opts.even_odd = even_odd;
+            target.fill_path(&self.context.current_path, self.state.fill_color, opts);
         }
     }
 
@@ -526,6 +599,7 @@ impl OperatorExecutor {
             );
             let scale = ((sx + sy) / 2.0).max(1e-6);
             let device_width = (self.state.line_width * scale).max(1.0 / scale.max(1.0));
+            let opts = self.stroke_paint_options();
             target.stroke_path(
                 &self.context.current_path,
                 self.state.stroke_color,
@@ -533,14 +607,16 @@ impl OperatorExecutor {
                 self.state.line_cap,
                 self.state.line_join,
                 self.state.miter_limit,
+                opts,
             );
         }
     }
 
-    fn finish_path(&mut self, _target: &mut impl RenderTarget) {
-        // Clip enforcement is deferred to Phase 4; we still track and clear the
-        // pending flag so operator sequencing stays spec-accurate for later work.
-        self.context.pending_clip = false;
+    fn finish_path(&mut self, target: &mut impl RenderTarget) {
+        if let Some(eo) = self.context.pending_clip.take() {
+            let opts = self.fill_paint_options();
+            target.push_clip(&self.context.current_path, eo, opts);
+        }
         self.context.current_path = Path::default();
     }
 
@@ -612,7 +688,7 @@ impl OperatorExecutor {
                             TextRenderingMode::Stroke => self.state.stroke_color,
                             _ => self.state.fill_color,
                         };
-                        target.draw_glyph_bitmap(&bitmap, color);
+                        target.draw_glyph_bitmap(&bitmap, color, self.fill_paint_options());
                     }
                 }
             }
@@ -657,7 +733,7 @@ impl OperatorExecutor {
             } => {
                 let decoder = crate::image::ImageDecoder;
                 match decoder.decode(&data, format, &params) {
-                    Ok(image) => target.draw_image(&image, &self.state.ctm),
+                    Ok(image) => target.draw_image(&image, &self.state.ctm, self.fill_paint_options()),
                     Err(_) => { /* unsupported image encoding for this phase; skip */ }
                 }
             }

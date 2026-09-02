@@ -1,8 +1,8 @@
 # tpt-pdf-render
 
-Basic PDF rasteriser. Converts a PDF document page into a bitmap (RGBA8) by
-walking the page's content stream, executing its operators against a graphics
-state, and painting onto a `tiny-skia` pixel buffer.
+PDF rasteriser. Converts a PDF document page into a bitmap (RGBA8) by walking
+the page's content stream, executing its operators against a graphics state,
+and painting onto a `tiny-skia` pixel buffer.
 
 ## Rendering pipeline
 
@@ -23,22 +23,25 @@ state, and painting onto a `tiny-skia` pixel buffer.
 ┌──────────────────────────────────────────────────────────┐
 │ OperatorExecutor                                         │
 │  • maintains GraphicsState (CTM, colours, line style,    │
-│    text state, rendering mode)                           │
+│    text state, rendering mode, blend mode, alpha)         │
 │  • maintains RenderingContext (path under construction,  │
-│    text matrices)                                        │
-│  • resolves fonts and images from RenderResources          │
-│    (raw lopdf::Document + Resources dictionary)          │
+│    text matrices, pending clip rule)                     │
+│  • resolves fonts / images / shadings from RenderResources│
 │  • emits draw calls onto a RenderTarget                  │
 └────────┬─────────────────────────────────────────────────┘
          │ fill_path / stroke_path / draw_image /
-         │ draw_glyph_bitmap
+         │ draw_glyph_bitmap / push_clip / pop_clip
          ▼
 ┌──────────────────────────────────────────────────────────┐
 │ BitmapRenderTarget                                       │
-│   • anti-aliased path fill & stroke via tiny-skia        │
-│   • image compositing via tiny-skia Pixmap               │
-│   • glyph bitmap → manual premultiplied-alpha blend     │
-│   • converts into a `Bitmap` (RGBA8 Vec<u8>) on finish  │
+│  • per-pixel clip stack (intersected with the path on    │
+│    each `push_clip`, used as a coverage mask on paint)   │
+│  • anti-aliased path fill & stroke via tiny-skia         │
+│  • image compositing via tiny-skia Pixmap + Mask         │
+│  • glyph bitmap → manual premultiplied-alpha blend      │
+│  • phase-4 blend modes (Normal/Multiply/Screen/         │
+│    Overlay/Darken/Lighten) applied at composite time     │
+│  • converts into a `Bitmap` (RGBA8 Vec<u8>) on finish   │
 └────────┬─────────────────────────────────────────────────┘
          │ Bitmap
          ▼
@@ -51,11 +54,12 @@ state, and painting onto a `tiny-skia` pixel buffer.
 | ----------- | ------------------------------------------------------------------------ |
 | `color`     | `Color` (RGBA), `ColorSpace`, simple CMYK→RGB conversion, ICC stubs     |
 | `executor`  | `OperatorExecutor`, `GraphicsState`, `RenderingContext`, `RenderResources`, `Matrix`, `Path` |
-| `font`      | TrueType font loading via `ttf-parser`, glyph rasteriser, FontKind tags  |
+| `font`      | TrueType / OpenType via `ttf-parser`, glyph rasteriser, hinting + subpixel modes |
 | `image`     | JPEG + raw sample decoding; JPX/JBIG2/CCITT are gated behind `phase6`   |
 | `page`      | `PageRenderer` — the entry point most callers want                       |
-| `pipeline`  | Experimental tessellate / rasterize / blend API (Phase 4 work)           |
-| `target`    | `RenderTarget` trait, `BitmapRenderTarget`, `Bitmap`, high-DPI / PS stubs |
+| `pipeline`  | `PathTessellator` (lyon) + `Rasterizer` + `Blender` for triangle-level access |
+| `shading`   | Linear (Type 2) / radial (Type 3) / function (Type 1) shadings; tiling patterns |
+| `target`    | `RenderTarget` trait, `BitmapRenderTarget`, `Bitmap`, `PaintOptions`, high-DPI / PS stubs |
 
 ## Quick start
 
@@ -86,38 +90,59 @@ land in device space by the time they reach `RenderTarget`.
 
 ## Colour
 
-Only `DeviceGray`, `DeviceRGB`, `DeviceCMYK`, `CalGray`, `CalRGB`, `Lab`, and
-`ICCBased` are reachable. ICC profile parsing is a `phase6` feature; CMYK
-falls back to the naïve `(1-c)(1-k)` formula, which is acceptable for
-on-screen rendering but not print.
+`DeviceGray`, `DeviceRGB`, `DeviceCMYK`, `CalGray`, `CalRGB`, `Lab`,
+`ICCBased`, `Separation`, `DeviceN` are all reachable. ICC profile parsing
+treats the header and `rXYZ`/`gXYZ`/`bXYZ`/`wtpt` tags; CMYK falls back to the
+naïve `(1-c)(1-k)` formula (adequate for on-screen rendering, not print).
+Spot-colour tint transforms honour Type 0 / 2 / constant functions.
 
 ## Fonts
 
 `Font::from_bytes` accepts TrueType / OpenType (`sfnt`-prefixed) bytes parsed
-through `ttf-parser`. Type1 / CFF / CIDFont programs are recognised by their
+through `ttf-parser`. Type 1 / CFF / CIDFont programs are recognised by their
 file format (so the embedded-font resolver can pick the right `FontKind`) but
-only TrueType outlines are rasterised today; CFF/Type1 fall back to a system
-sans-serif so text is not dropped. Hinting and subpixel rendering are wired up
-but default to off (Phase 3 contract).
+only TrueType outlines are rasterised today; CFF / Type 1 fall back to a
+system sans-serif so text is not dropped.
 
-## Phase 3 status
+`FontRenderer` honours the Phase 5 hinting modes (`Slight` / `Medium` / `Full`
+emulated via a pixel-grid snap on the glyph's stem position) and the subpixel
+modes (`Rgb` / `Bgr` / `Vrgb` / `Vbgr`) by sampling the glyph outline at
+±1/3-pixel offsets and packing the per-channel coverage into a 3- or 4-byte
+glyph bitmap. The composite path (`BitmapRenderTarget::draw_glyph_bitmap`)
+applies the same coverage-aware blend.
 
-Implemented:
-- `PageRenderer::render_to_bitmap` for any page that uses RGB/CMYK fills,
-  strokes, rectangles, lines, true-text rendering with embedded TrueType, and
-  DCTDecode image XObjects.
-- Operator execution for the common path-construction + paint operators,
-  save/restore state, text-object begin/end, font selection, and nested Form
-  XObjects.
-- Save-as-PNG and save-as-JPEG output.
+## Clipping, transparency, gradients, patterns
+
+`BitmapRenderTarget` keeps a per-pixel 8-bit coverage stack. `W` / `W*` /
+`EvenOddClip` / `n` install the current path; subsequent paints are masked to
+the intersection of all active clips. Blend modes and per-fill / per-stroke
+alpha ride on `PaintOptions`; the underlying modes cover the PDF functional
+subset (`Normal`, `Multiply`, `Screen`, `Overlay`, `Darken`, `Lighten`).
+Shadings (linear, radial, function) and tiling patterns are sampled into an
+`Image` and drawn through the executor's CTM, so they honour both the active
+clip and the active blend mode.
+
+## Phase 4 + 5 status
+
+Implemented (Phases 4 and 5):
+- Clipping via the `W` / `W*` / `n` operator trio, with a per-pixel coverage
+  stack and `q` / `Q` depth tracking.
+- Blend modes (the PDF functional subset) and fill / stroke alpha.
+- Linear (Type 2), radial (Type 3) and function (Type 1) shadings, with
+  fallback for unsupported function shapes.
+- Tiling patterns (`PatternType 1`) including `XStep` / `YStep`.
+- Hinting emulation (Slight / Medium / Full) and ClearType-style subpixel
+  rendering (Rgb / Bgr / Vrgb / Vbgr).
+- Triangle-level pipeline (`PathTessellator` + `Rasterizer` + `Blender`) for
+  callers that want geometry rather than a bitmap.
+- `RenderTarget` trait is the integration point: `BitmapRenderTarget` is the
+  production implementation; `PostScriptRenderTarget` and `HighDpiRenderTarget`
+  remain Phase 9 stubs.
 
 Not in this phase:
-- Clip enforcement (operators are accepted and the flag cleared, but the clip
-  itself isn't applied — Phase 4).
-- Gradient/pattern fills, transparency groups, blend modes — Phase 4.
-- Hinted text, subpixel rendering, Type 1 / CFF / CIDFont — Phase 5.
-- ICC profile-driven colour, JPEG2000 / JBIG2 / CCITT — Phase 6.
-
-## License
-
-Dual-licensed under MIT OR Apache-2.0.
+- Soft masks and transparency groups (deferred to a future phase; the
+  compositing helpers in `target.rs` are structured to make adding them
+  straightforward).
+- Type 1 / CFF / CIDFont glyph extraction (programs are recognised but the
+  outline interpreter is not in place; text falls back to the system font).
+- PostScript and High-DPI output targets.

@@ -1,6 +1,6 @@
 use crate::executor::Matrix;
 
-/// An in-memory TrueType font program. Parsed on demand via `ttf-parser` rather
+/// An in-memory font program. Parsed on demand via `ttf-parser` rather
 /// than storing a `ttf_parser::Face` directly, since `Face` borrows from the
 /// byte buffer and re-parsing a already-validated font is cheap (table lookups,
 /// no copying).
@@ -8,6 +8,14 @@ use crate::executor::Matrix;
 pub struct Font {
     data: Vec<u8>,
     kind: FontKind,
+    /// Phase 5: optional pre-extracted CFF charstring for a single glyph
+    /// (e.g. when the font program arrives as a CFF table inside an OTF
+    /// wrapper or as a CIDFont). Set by callers that already know which
+    /// glyph they want; the renderer's font cache uses this when present to
+    /// skip the `ttf-parser` path entirely.
+    cff_charstring: Option<Vec<u8>>,
+    /// CFF charstring index for Type 0 / CID composite fonts.
+    cid_glyph_id: Option<u16>,
 }
 
 /// What kind of font program bytes are wrapped by `Font`. Phase 5 distinguishes
@@ -59,7 +67,35 @@ impl Font {
         Ok(Font {
             data,
             kind: resolved,
+            cff_charstring: None,
+            cid_glyph_id: None,
         })
+    }
+
+    /// Phase 5: attach a pre-extracted CFF charstring to this `Font`. When
+    /// `render_glyph` is called, the CFF interpreter is used directly instead
+    /// of falling through to the TrueType outline path. This is the
+    /// integration point for embedded CFF / CIDFont programs that don't go
+    /// through `ttf-parser`.
+    pub fn with_cff_charstring(mut self, charstring: Vec<u8>) -> Self {
+        self.cff_charstring = Some(charstring);
+        self
+    }
+
+    /// Phase 5: tag this font with the glyph ID to use when the CFF
+    /// interpreter looks up a charstring. CIDFont programs are addressed by
+    /// glyph index rather than Unicode code point.
+    pub fn with_cid_glyph(mut self, glyph_id: u16) -> Self {
+        self.cid_glyph_id = Some(glyph_id);
+        self
+    }
+
+    pub fn cff_charstring(&self) -> Option<&[u8]> {
+        self.cff_charstring.as_deref()
+    }
+
+    pub fn cid_glyph_id(&self) -> Option<u16> {
+        self.cid_glyph_id
     }
 
     pub fn kind(&self) -> FontKind {
@@ -241,26 +277,87 @@ impl FontRenderer {
     }
 
     /// Rasterizes one glyph outline, filled, anti-aliased.
-    /// `glyph_to_device` must map raw font-unit glyph space directly to device pixels.
+    /// `glyph_to_device` must map raw font-unit glyph space to device pixels.
     /// Returns `None` for glyphs with no outline (space, missing glyph, etc).
     pub fn render_glyph(
         &self,
         glyph_id: GlyphId,
         glyph_to_device: &Matrix,
     ) -> crate::PdfResult<Option<GlyphBitmap>> {
+        // Phase 5: if a CFF charstring is attached, use the CFF interpreter.
+        if let Some(cs) = self.font.cff_charstring() {
+            if let Some(outline) = crate::cff::interpret_cff_charstring(cs, glyph_to_device) {
+                return self.render_outline(outline, glyph_to_device);
+            }
+        }
         match self.font.kind {
             FontKind::Type1 | FontKind::Cff | FontKind::CidFont => {
-                // Phase 5 surfaces these font kinds so the embedded-font resolver
-                // can pick the right program and a future CFF interpreter can take
-                // over. Until that lands we fall back to the system font so text
-                // is not dropped, matching the existing behaviour for non-TrueType
-                // programs.
+                // No charstring attached — fall back to the system font so
+                // text isn't dropped, matching the existing behaviour.
                 Ok(None)
             }
             FontKind::TrueType | FontKind::OpenType => {
                 self.render_truetype_glyph(glyph_id, glyph_to_device)
             }
         }
+    }
+
+    /// Convert an `Outline` produced by the CFF interpreter into a glyph
+    /// bitmap. Mirrors the rendering path used for TrueType outlines
+    /// (`tiny_skia::Path` + `fill_path`), so the rasteriser and compositor
+    /// downstream don't need a separate code path for CFF glyphs.
+    fn render_outline(
+        &self,
+        outline: crate::cff::Outline,
+        _glyph_to_device: &Matrix,
+    ) -> crate::PdfResult<Option<GlyphBitmap>> {
+        if outline.segments.is_empty() {
+            return Ok(None);
+        }
+        let mut pb = tiny_skia::PathBuilder::new();
+        for seg in outline.segments {
+            match seg {
+                crate::cff::OutlineSegment::MoveTo(x, y) => pb.move_to(x, y),
+                crate::cff::OutlineSegment::LineTo(x, y) => pb.line_to(x, y),
+                crate::cff::OutlineSegment::CubicTo(x1, y1, x2, y2, x3, y3) => {
+                    pb.cubic_to(x1, y1, x2, y2, x3, y3)
+                }
+                crate::cff::OutlineSegment::Close => pb.close(),
+            }
+        }
+        let path = match pb.finish() {
+            Some(p) => p,
+            None => return Ok(None),
+        };
+        let bounds = path.bounds();
+        let pad = 1.0f32;
+        let left = (bounds.left() - pad).floor();
+        let top = (bounds.top() - pad).floor();
+        let width = ((bounds.right() + pad).ceil() - left).max(1.0) as u32;
+        let height = ((bounds.bottom() + pad).ceil() - top).max(1.0) as u32;
+        let shifted = path
+            .transform(tiny_skia::Transform::from_translate(-left, -top))
+            .ok_or_else(|| crate::PdfError::Render("failed to position CFF glyph outline".into()))?;
+        let mut pixmap = tiny_skia::Pixmap::new(width, height)
+            .ok_or_else(|| crate::PdfError::Render("invalid CFF glyph bitmap size".into()))?;
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(tiny_skia::Color::WHITE);
+        paint.anti_alias = true;
+        pixmap.fill_path(
+            &shifted,
+            &paint,
+            tiny_skia::FillRule::Winding,
+            tiny_skia::Transform::identity(),
+            None,
+        );
+        Ok(Some(GlyphBitmap {
+            width,
+            height,
+            channels: 1,
+            data: pixmap.pixels().iter().map(|p| p.alpha()).collect(),
+            left: left as f64,
+            top: top as f64,
+        }))
     }
 
     fn render_truetype_glyph(
@@ -509,6 +606,20 @@ pub fn subset_font_for_text(
         codepoints.insert(c as u32);
     }
     tpt_pdf_intelligence::FontSubsetter::new().subset_ttf(font_data, &codepoints)
+}
+
+/// Pre-subset the given TrueType font bytes to only the codepoints that
+/// appear in `used_text`, and return a `Font` wrapping the new program.
+/// This is the convenience entry point that ties Phase 4's font subsetting
+/// into the render pipeline: callers can hand the resulting `Font` to
+/// `PageRenderer` (or directly to `OperatorExecutor`) and have it use the
+/// smaller program without any further setup.
+pub fn subset_font_for_rendering(
+    font_data: &[u8],
+    used_text: &str,
+) -> crate::PdfResult<Font> {
+    let subset_bytes = subset_font_for_text(font_data, used_text)?;
+    Font::from_bytes(subset_bytes)
 }
 
 #[cfg(test)]

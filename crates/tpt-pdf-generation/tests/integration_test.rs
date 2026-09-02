@@ -1,8 +1,10 @@
 use tpt_pdf_generation::{
-    DigitalSigner, DocumentMetadata, FontEmbedder, ImageData, PageBuilder, PageDimension,
-    PdfAConformance, PdfAValidator, PdfBuilder, PdfUAValidator, TableBuilder,
+    DigitalSigner, DocumentMetadata, EmbeddedGlyph, FontEmbedder, FontProgram, ImageData,
+    PageBuilder, PageDimension, PdfAConformance, PdfAValidator, PdfBuilder, PdfUAValidator,
+    TableBuilder,
 };
 use tpt_pdf_intelligence::FormatConverter;
+use lopdf::Object;
 
 fn black_text(size: f64) -> tpt_pdf_generation::TextStyle {
     tpt_pdf_generation::TextStyle {
@@ -218,3 +220,148 @@ const MINIMAL_TTF_BYTES: &[u8] = &[
     0x00, 0x00, 0x0B, 0x10, 0x00, 0x00, 0x02, 0x9A, 0x70, 0x6F, 0x73, 0x74, 0xFF, 0x02, 0x00, 0x80,
     0x00, 0x00, 0x0D, 0xAC, 0x00, 0x00, 0x00, 0x20,
 ];
+
+#[test]
+fn embed_ttf_into_pdf_via_type0() {
+    let mut builder = PdfBuilder::new();
+    let program = FontProgram {
+        font_bytes: MINIMAL_TTF_BYTES.to_vec(),
+        glyphs: vec![
+            EmbeddedGlyph { gid: 1, unicode: 0x41 },
+            EmbeddedGlyph { gid: 2, unicode: 0x42 },
+            EmbeddedGlyph { gid: 3, unicode: 0x43 },
+        ],
+        base_font: "EmbeddedTtf".to_string(),
+    };
+    builder.add_embedded_ttf("F2", program);
+    let page = PageBuilder::new().text("x", black_text(12.0));
+    builder.add_page(page);
+    let doc = builder.build().expect("build with embedded TTF");
+    // Build should have produced a font object graph beyond the default F1.
+    let inner = doc.inner.as_ref().expect("inner");
+    let mut found_type0 = false;
+    let mut found_fontfile = false;
+    let mut found_tounicode = false;
+    for (_id, obj) in inner.objects.iter() {
+        if let Object::Dictionary(d) = obj {
+            if let Ok(sub) = d.get(b"Subtype") {
+                if let Ok(name) = sub.as_name() {
+                    if name == b"Type0" {
+                        found_type0 = true;
+                    }
+                }
+            }
+        }
+        if let Object::Stream(s) = obj {
+            if let Ok(sub) = s.dict.get(b"Subtype") {
+                if let Ok(name) = sub.as_name() {
+                    if name == b"TrueType" {
+                        found_fontfile = true;
+                    }
+                }
+            }
+            if let Ok(name) = s.dict.get(b"CMapName") {
+                if let Ok(name) = name.as_name() {
+                    if name.starts_with(b"Adobe-Identity") {
+                        found_tounicode = true;
+                    }
+                }
+            }
+        }
+    }
+    assert!(found_type0, "expected Type0 font dictionary");
+    assert!(found_fontfile, "expected FontFile2 stream");
+    assert!(found_tounicode, "expected ToUnicode CMap stream");
+}
+
+#[test]
+fn add_embedded_ttf_via_subsetter() {
+    // End-to-end: subset a real font (or skip if no system font), then embed.
+    let embedder = FontEmbedder::new();
+    let candidate_paths = [
+        "C:\\Windows\\Fonts\\arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    ];
+    let Some(font_bytes) = candidate_paths
+        .iter()
+        .find_map(|p| std::fs::read(p).ok())
+    else {
+        eprintln!("skipping: no system TrueType font");
+        return;
+    };
+    let mut used = std::collections::HashSet::new();
+    for c in "Hello".chars() {
+        used.insert(c as u32);
+    }
+    let subset_bytes = embedder.subset_ttf(&font_bytes, &used).expect("subset");
+
+    let mut builder = PdfBuilder::new();
+    let program = FontProgram {
+        font_bytes: subset_bytes,
+        glyphs: used
+            .iter()
+            .enumerate()
+            .map(|(i, c)| EmbeddedGlyph {
+                gid: (i + 1) as u16,
+                unicode: *c,
+            })
+            .collect(),
+        base_font: "SubsetFont".to_string(),
+    };
+    builder.add_embedded_ttf("F2", program);
+    let page = PageBuilder::new().text("x", black_text(12.0));
+    builder.add_page(page);
+    let doc = builder.build().expect("build with subset font");
+    assert_eq!(doc.page_count(), 1);
+}
+
+#[test]
+fn sign_with_byte_range_injects_signature() {
+    let mut builder = PdfBuilder::new();
+    let page = PageBuilder::new().text("Hello", black_text(12.0));
+    builder.add_page(page);
+    let mut doc = builder.build().expect("build");
+
+    // Debug: dump the PDF before signing.
+    {
+        let mut inner = doc.inner.as_ref().unwrap().clone();
+        let mut buf = Vec::new();
+        inner.save_to(&mut buf).unwrap();
+        eprintln!("---PRE-SIGN PDF ({} bytes)---\n{}\n---END---", buf.len(), String::from_utf8_lossy(&buf));
+    }
+
+    let signer = DigitalSigner::self_signed("Test").expect("signer");
+    signer.sign_with_byte_range(&mut doc).expect("sign");
+
+    // The signed PDF must contain a Sig dictionary with a non-zero
+    // ByteRange and a hex Contents of the expected length.
+    let inner = doc.inner.as_ref().expect("inner");
+    let mut found_sig = false;
+    let mut found_byterange = false;
+    let mut found_contents = false;
+    for (_id, obj) in inner.objects.iter() {
+        if let Object::Dictionary(d) = obj {
+            if let Ok(Object::Name(t)) = d.get(b"Type") {
+                if t == b"Sig" {
+                    found_sig = true;
+                    if let Ok(Object::Array(br)) = d.get(b"ByteRange") {
+                        let nonzero = br
+                            .iter()
+                            .filter_map(|o| o.as_i64().ok())
+                            .any(|n| n != 0);
+                        found_byterange = nonzero;
+                    }
+                    if let Ok(Object::String(contents, fmt)) = d.get(b"Contents") {
+                        if matches!(fmt, lopdf::StringFormat::Hexadecimal) && contents.len() > 100 {
+                            found_contents = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(found_sig, "no Sig dict in signed PDF");
+    assert!(found_byterange, "ByteRange still all zeros");
+    assert!(found_contents, "Contents placeholder not replaced");
+}

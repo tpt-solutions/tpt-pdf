@@ -62,6 +62,9 @@ impl Default for PaintOptions {
 pub trait RenderTarget {
     fn width(&self) -> u32;
     fn height(&self) -> u32;
+    /// Number of currently-active clip paths. Used by the executor to
+    /// unwind the clip stack to the depth recorded at a matching `q`.
+    fn clip_depth(&self) -> usize;
     /// Replace the current clipping path. Subsequent paints are masked to
     /// this path (intersection with any outer clip) until the next
     /// `pop_clip` or `reset_clip`.
@@ -151,6 +154,10 @@ impl RenderTarget for BitmapRenderTarget {
         self.pixmap.height()
     }
 
+    fn clip_depth(&self) -> usize {
+        self.clip_stack.len()
+    }
+
     fn push_clip(
         &mut self,
         path: &crate::executor::Path,
@@ -186,23 +193,34 @@ impl RenderTarget for BitmapRenderTarget {
         let Some(p) = path.to_tiny_skia() else {
             return;
         };
-        let mut paint = tiny_skia::Paint::default();
         let effective = apply_opacity(color, options.opacity);
-        paint.set_color(effective.to_tiny_skia());
-        paint.anti_alias = options.anti_alias;
-        paint.blend_mode = options.blend_mode;
         let rule = if options.even_odd {
             tiny_skia::FillRule::EvenOdd
         } else {
             tiny_skia::FillRule::Winding
         };
-        let mut paint = paint;
-        paint.shader = tiny_skia::Pattern::new(
-            self.current_clip_mask_pattern(),
-            tiny_skia::SpreadMode::Pad,
+        let clip_owned: Option<Vec<u8>> = self.clip_stack.last().cloned();
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(effective.to_tiny_skia());
+        paint.anti_alias = options.anti_alias;
+        paint.blend_mode = options.blend_mode;
+        self.pixmap.fill_path(
+            &p,
+            &paint,
+            rule,
+            tiny_skia::Transform::identity(),
+            clip_owned
+                .as_ref()
+                .and_then(|m| {
+                    let size = tiny_skia::IntSize::from_wh(
+                        self.pixmap.width(),
+                        self.pixmap.height(),
+                    )
+                    .unwrap_or(tiny_skia::IntSize::from_wh(1, 1).unwrap());
+                    tiny_skia::Mask::from_vec(m.clone(), size)
+                })
+                .as_ref(),
         );
-        self.pixmap
-            .fill_path(&p, &paint, rule, tiny_skia::Transform::identity(), None);
     }
 
     fn stroke_path(
@@ -218,11 +236,7 @@ impl RenderTarget for BitmapRenderTarget {
         let Some(p) = path.to_tiny_skia() else {
             return;
         };
-        let mut paint = tiny_skia::Paint::default();
         let effective = apply_opacity(color, options.opacity);
-        paint.set_color(effective.to_tiny_skia());
-        paint.anti_alias = options.anti_alias;
-        paint.blend_mode = options.blend_mode;
         let stroke = tiny_skia::Stroke {
             width: line_width.max(0.01) as f32,
             line_cap: cap,
@@ -230,12 +244,28 @@ impl RenderTarget for BitmapRenderTarget {
             miter_limit: miter_limit.max(1.0) as f32,
             dash: None,
         };
-        paint.shader = tiny_skia::Pattern::new(
-            self.current_clip_mask_pattern(),
-            tiny_skia::SpreadMode::Pad,
+        let clip_owned: Option<Vec<u8>> = self.clip_stack.last().cloned();
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(effective.to_tiny_skia());
+        paint.anti_alias = options.anti_alias;
+        paint.blend_mode = options.blend_mode;
+        self.pixmap.stroke_path(
+            &p,
+            &paint,
+            &stroke,
+            tiny_skia::Transform::identity(),
+            clip_owned
+                .as_ref()
+                .and_then(|m| {
+                    let size = tiny_skia::IntSize::from_wh(
+                        self.pixmap.width(),
+                        self.pixmap.height(),
+                    )
+                    .unwrap_or(tiny_skia::IntSize::from_wh(1, 1).unwrap());
+                    tiny_skia::Mask::from_vec(m.clone(), size)
+                })
+                .as_ref(),
         );
-        self.pixmap
-            .stroke_path(&p, &paint, &stroke, tiny_skia::Transform::identity(), None);
     }
 
     fn draw_image(
@@ -267,20 +297,24 @@ impl RenderTarget for BitmapRenderTarget {
             f: 1.0,
         };
         let full = pixel_to_unit_square.then(transform);
-        let mut paint = tiny_skia::PixmapPaint::default();
-        paint.opacity = options.opacity;
-        paint.blend_mode = options.blend_mode;
-        paint.shader = tiny_skia::Pattern::new(
-            self.current_clip_mask_pattern(),
-            tiny_skia::SpreadMode::Pad,
-        );
+        let paint = tiny_skia::PixmapPaint {
+            opacity: options.opacity,
+            blend_mode: options.blend_mode,
+            ..Default::default()
+        };
+        let mask_opt: Option<Vec<u8>> = self.clip_stack.last().cloned();
+        let mask_ref = mask_opt.as_ref().and_then(|m| {
+            let size = tiny_skia::IntSize::from_wh(self.pixmap.width(), self.pixmap.height())
+                .unwrap_or(tiny_skia::IntSize::from_wh(1, 1).unwrap());
+            tiny_skia::Mask::from_vec(m.clone(), size)
+        });
         self.pixmap.draw_pixmap(
             0,
             0,
             img_pixmap.as_ref(),
             &paint,
             full.to_tiny_skia(),
-            None,
+            mask_ref.as_ref(),
         );
     }
 
@@ -294,14 +328,11 @@ impl RenderTarget for BitmapRenderTarget {
         let y0 = bitmap.top.round() as i64;
         let width = self.pixmap.width();
         let height = self.pixmap.height();
+        let clip_owned: Option<Vec<u8>> = self.clip_stack.last().cloned();
+        let clip_slice = clip_owned.as_deref();
         let pixels = self.pixmap.pixels_mut();
         let channels = bitmap.channels as usize;
-        let clip = self.current_clip();
         let eff_alpha = color.a * options.opacity;
-        let use_subpixel = matches!(
-            options.blend_mode,
-            tiny_skia::BlendMode::SourceOver | tiny_skia::BlendMode::Multiply
-        );
         for gy in 0..bitmap.height {
             let py = y0 + gy as i64;
             if py < 0 || py as u32 >= height {
@@ -313,7 +344,7 @@ impl RenderTarget for BitmapRenderTarget {
                     continue;
                 }
                 let pixel_idx = (py as u32 * width + px_x as u32) as usize;
-                if let Some(mask) = clip {
+                if let Some(mask) = clip_slice {
                     if mask[pixel_idx] == 0 {
                         continue;
                     }
@@ -328,7 +359,7 @@ impl RenderTarget for BitmapRenderTarget {
                     let cov_alpha = eff_alpha * (coverage as f32 / 255.0);
                     let mut eff = color;
                     eff.a = cov_alpha;
-                    pixels[idx] = blend_over(pixels[idx], eff, use_subpixel, options.blend_mode);
+                    pixels[idx] = blend_over(pixels[idx], eff, options.blend_mode);
                 } else {
                     let r = bitmap.data[p_idx];
                     let g = bitmap.data[p_idx + 1];
@@ -343,32 +374,6 @@ impl RenderTarget for BitmapRenderTarget {
                 }
             }
         }
-    }
-}
-
-impl BitmapRenderTarget {
-    /// Build a `tiny_skia::Pattern` from the current clip mask so that
-    /// `fill_path` / `stroke_path` / `draw_pixmap` apply the mask as an
-    /// alpha-only shader. Returns `None` if there is no active clip.
-    fn current_clip_mask_pattern(&self) -> Option<tiny_skia::Pattern<'static>> {
-        let mask = self.clip_stack.last()?;
-        let w = self.pixmap.width();
-        let h = self.pixmap.height();
-        let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
-        for (i, cov) in mask.iter().enumerate() {
-            rgba[i * 4] = 255;
-            rgba[i * 4 + 1] = 255;
-            rgba[i * 4 + 2] = 255;
-            rgba[i * 4 + 3] = *cov;
-        }
-        let pm = tiny_skia::Pixmap::from_vec(
-            rgba,
-            tiny_skia::IntSize::from_wh(w, h).unwrap_or(tiny_skia::IntSize::from_wh(1, 1).unwrap()),
-        )?;
-        let shader = tiny_skia::Shader::Pattern(
-            tiny_skia::Pattern::new(pm, tiny_skia::SpreadMode::Pad),
-        );
-        Some(shader)
     }
 }
 
@@ -435,26 +440,24 @@ fn blend_over_rgb(
     blend_premultiplied(dst, r_a, g_a, b_a, src_a, blend_mode)
 }
 
-/// Standard "over" compositing in premultiplied space: `coverage` (0-255) scales
-/// the source color's alpha before blending onto the existing premultiplied pixel.
+/// Standard "over" compositing in premultiplied space. `color.a` is the
+/// source's effective coverage.
 fn blend_over(
     dst: tiny_skia::PremultipliedColorU8,
     color: crate::color::Color,
-    subpixel: bool,
     blend_mode: tiny_skia::BlendMode,
 ) -> tiny_skia::PremultipliedColorU8 {
     if color.a <= 0.0 {
         return dst;
     }
-    if !subpixel {
-        // No subpixel coverage: use the source alpha directly.
-        let src_a = color.a;
-        return blend_premultiplied(dst, color.r * src_a, color.g * src_a, color.b * src_a, src_a, blend_mode);
-    }
-    let r = color.r;
-    let g = color.g;
-    let b = color.b;
-    blend_premultiplied(dst, r, g, b, color.a, blend_mode)
+    blend_premultiplied(
+        dst,
+        color.r * color.a,
+        color.g * color.a,
+        color.b * color.a,
+        color.a,
+        blend_mode,
+    )
 }
 
 /// Final composite step. We already have a premultiplied source colour;
@@ -545,3 +548,54 @@ fn overlay_channel(dst: f32, src: f32) -> f32 {
 /// Convenience constant: the default size in PostScript points used for
 /// `PostScriptWriter::new` when the caller doesn't have a specific page size.
 pub const DEFAULT_PS_PAGE_PT: f64 = 612.0;
+
+/// Stub for Phase 9. The real implementation will spool a PostScript
+/// program describing the page. For now this just exists so the public
+/// `RenderTarget` re-export compiles.
+pub struct PostScriptRenderTarget;
+
+impl RenderTarget for PostScriptRenderTarget {
+    fn width(&self) -> u32 { 0 }
+    fn height(&self) -> u32 { 0 }
+    fn clip_depth(&self) -> usize { 0 }
+    fn push_clip(&mut self, _: &crate::executor::Path, _: bool, _: PaintOptions) {}
+    fn pop_clip(&mut self) {}
+    fn reset_clip(&mut self) {}
+    fn fill_path(&mut self, _: &crate::executor::Path, _: crate::color::Color, _: PaintOptions) {}
+    fn stroke_path(
+        &mut self,
+        _: &crate::executor::Path,
+        _: crate::color::Color,
+        _: f64,
+        _: tiny_skia::LineCap,
+        _: tiny_skia::LineJoin,
+        _: f64,
+        _: PaintOptions,
+    ) {
+    }
+    fn draw_image(
+        &mut self,
+        _: &crate::image::Image,
+        _: &crate::executor::Matrix,
+        _: PaintOptions,
+    ) {
+    }
+    fn draw_glyph_bitmap(
+        &mut self,
+        _: &crate::font::GlyphBitmap,
+        _: crate::color::Color,
+        _: PaintOptions,
+    ) {
+    }
+}
+
+/// Stub for Phase 9. Will wrap a `BitmapRenderTarget` with the requested
+/// DPI baked in so callers can produce print-quality output without doing
+/// the multiplication themselves.
+pub struct HighDpiRenderTarget;
+
+impl HighDpiRenderTarget {
+    pub fn new(_width: u32, _height: u32, _dpi: f64) -> crate::PdfResult<Self> {
+        Ok(HighDpiRenderTarget)
+    }
+}
