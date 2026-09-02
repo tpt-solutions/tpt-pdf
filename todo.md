@@ -18,26 +18,26 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 
 ## Phase 1 — Core Foundation (`tpt-pdf-core`) — Months 1-3
 
-- [ ] PDF object model (PdfDocument, Page, PdfObject, Stream, Filter)
-- [ ] Cross-reference table parsing
-- [ ] Compression support (FlateDecode, LZW, ASCII85)
-- [ ] Basic encryption/decryption (RC4, AES)
-- [ ] Integration with lopdf
-- [ ] Core API: `load`, `load_from_file`, `save`, `page_count`, `get_page`, `catalog`
-- [ ] Tests: load/parse/save round-trip
+- [ ] PDF object model (PdfDocument, Page, PdfObject, Stream, Filter) — core enums exist (`object.rs`), but several supporting types (`Annotation`, `ColorSpace`, `PropertiesDict`, `PagesRef`) are empty stubs and the model leans on `Option<lopdf::Document>` rather than being self-contained
+- [ ] Cross-reference table parsing — delegated entirely to `lopdf::Document::load`; no native xref parser
+- [ ] Compression support (FlateDecode, LZW, ASCII85) — FlateDecode + ASCII85/AsciiHex done and tested in `compression.rs`; `Filter::LzwDecode` returns `Unsupported`
+- [ ] Basic encryption/decryption (RC4, AES) — `encryption.rs::decrypt_document`/`encrypt_document` are both `todo!()`, no aes/rc4 deps yet
+- [x] Integration with lopdf
+- [ ] Core API: `load`, `load_from_file`, `save`, `page_count`, `get_page`, `catalog` — all present, but `get_page()`/`extract_resource_dictionary` treats spec-optional `/Resources` as mandatory, breaking on pages without it (this is what fails the `tpt-pdf-generation` round-trip test below)
+- [x] Tests: load/parse/save round-trip — `can_round_trip_pdf` passes; note `can_load_and_save_pdf` actually exercises a failure path, not a success round-trip
 - [ ] Docs: tpt-pdf-core API docs
-- [ ] **Milestone:** Can load, parse, and save any PDF file
+- [ ] **Milestone:** Can load, parse, and save any PDF file — blocked by LZW/JBIG2/JPX/encryption gaps and the `/Resources`-required bug
 
 ## Phase 2 — Content Intelligence (`tpt-pdf-intelligence`) — Months 4-6
 
-- [ ] Content stream parser (PdfOperator AST, `parse_content_stream`)
-- [ ] Layout-aware text extraction (TextExtractor, reading order, column detection)
-- [ ] Algorithmic table detection (TableDetector)
-- [ ] Font subsetting (FontSubsetter)
-- [ ] Format conversion (PDF → Markdown/HTML/JSON/text)
-- [ ] Tests: extraction accuracy on sample PDFs
+- [x] Content stream parser (PdfOperator AST, `parse_content_stream`) — `content_stream.rs` tokenizer + `parse_tokens` cover text/path/color/xobject/marked-content ops; caveat: `TJ` only pops a single `String`, doesn't model the full mixed string/number array
+- [ ] Layout-aware text extraction (TextExtractor, reading order, column detection) — `ReadingOrder` sort works; `detect_columns` is just a sort by `x1` (no real clustering), and block bounding boxes use a hardcoded `x2 = x1 + 100.0` rather than measured width
+- [ ] Algorithmic table detection (TableDetector) — `detector.rs` groups blocks into rows by y-proximity but emits one `Table` per row instead of merging aligned rows; row-grouping placeholder, not real table detection
+- [ ] Font subsetting (FontSubsetter) — `collect_used_glyphs` works; `subset_ttf` is `todo!()`
+- [x] Format conversion (PDF → Markdown/HTML/JSON/text) — `FormatConverter` implements all four via `TextExtractor`; markdown/HTML logic is simplistic (line-trim/join, basic entity escaping) but functional
+- [ ] Tests: extraction accuracy on sample PDFs — only test is a placeholder (`assert!(true, ...)`)
 - [ ] Docs: tpt-pdf-intelligence API docs
-- [ ] **Milestone:** Can extract structured text and tables from PDFs
+- [ ] **Milestone:** Can extract structured text and tables from PDFs — basic text extraction works; table detection too naive for real documents
 
 ## Phase 3 — Basic Rendering (`tpt-pdf-render`) — Months 7-9
 
@@ -84,14 +84,14 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 
 ## Phase 7 — PDF Generation (`tpt-pdf-generation`) — Months 19-21
 
-- [ ] Document builder API (PdfBuilder, PageBuilder, TableBuilder)
-- [ ] Font embedding and subsetting (FontEmbedder: TTF/Type1/CID)
-- [ ] Digital signatures (DigitalSigner, PKCS#7, SHA-256)
-- [ ] PDF/A compliance (PdfAValidator: validate + make_compliant)
-- [ ] PDF/UA compliance (PdfUAValidator, accessibility tagging)
-- [ ] Tests: generated-PDF conformance validation
+- [ ] Document builder API (PdfBuilder, PageBuilder, TableBuilder) — `PdfBuilder`/`PageBuilder` produce real lopdf-backed docs with text/line/rect content, but `ContentElement::Image` emits a bare `cm` with no XObject, `TableBuilder` output is a literal `% Table rendering not yet implemented` comment, and generated pages never get a `/Resources` dict (see the core bug noted above)
+- [ ] Font embedding and subsetting (FontEmbedder: TTF/Type1/CID) — `embed_ttf`/`embed_type1`/`embed_cid_font`/`subset_ttf` all `todo!()`
+- [ ] Digital signatures (DigitalSigner, PKCS#7, SHA-256) — `signer.rs::sign`/`verify` both `todo!()` (rcgen/x509-cert deps present but unused)
+- [ ] PDF/A compliance (PdfAValidator: validate + make_compliant) — both `todo!()`
+- [ ] PDF/UA compliance (PdfUAValidator, accessibility tagging) — both `todo!()`
+- [ ] Tests: generated-PDF conformance validation — the one test, `can_build_pdf`, currently **fails** (`extract_resource_dictionary` errors on the missing `/Resources` key); no PDF/A or PDF/UA conformance tests exist
 - [ ] Docs: tpt-pdf-generation API docs
-- [ ] **Milestone:** Can create production-quality PDFs from scratch
+- [ ] **Milestone:** Can create production-quality PDFs from scratch — font embedding/signing/PDF-A/PDF-UA unimplemented and the one integration test fails
 
 ## Phase 8 — Language Bindings (`tpt-pdf-bindings`) — Months 22-24
 
@@ -123,9 +123,9 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 
 ### 10.0 Foundational (blocks everything else)
 
-- [ ] Fix `wgpu` version pin (currently `"21"`, doesn't resolve) and confirm `cargo check -p tpt-pdf-viewer` builds
-- [ ] Create missing `app.rs`, `interactive.rs`, `form.rs` (declared in `lib.rs`, don't exist on disk) — or consolidate into fewer, better-scoped modules
-- [ ] Add a `main.rs` / `[[bin]]` target — crate currently has no runnable entry point
+- [x] Fix `wgpu` version pin (now `"22"`, resolves) and confirm `cargo check -p tpt-pdf-viewer` builds — builds clean
+- [x] Create missing `app.rs`, `interactive.rs`, `form.rs` — now exist on disk, but their logic (`PdfViewer::new`/`run`, zoom/search/annotations, `FormFiller`) is entirely `todo!()` stubs; real implementation still tracked under 10.1+
+- [x] Add a `main.rs` / `[[bin]]` target — exists now
 - [ ] Share one `PdfError`/`PdfResult` type instead of each crate (core/render/intelligence/viewer) redefining its own
 - [ ] Add `tpt-pdf-generation` dependency once save/export features (annotations, redaction, page ops) need it
 

@@ -20,6 +20,7 @@ pub enum PdfOperator {
     SetWordSpacing(f64),
     SetHorizontalScaling(f64),
     SetTextRise(f64),
+    SetTextRenderingMode(i64),
     SaveState,
     RestoreState,
     ConcatenateMatrix(f64, f64, f64, f64, f64, f64),
@@ -45,6 +46,12 @@ pub enum PdfOperator {
     EvenOddClip,
     SetFillColorSpace(ColorSpace),
     SetStrokeColorSpace(ColorSpace),
+    SetFillGray(f64),
+    SetStrokeGray(f64),
+    SetFillRGB(f64, f64, f64),
+    SetStrokeRGB(f64, f64, f64),
+    SetFillCMYK(f64, f64, f64, f64),
+    SetStrokeCMYK(f64, f64, f64, f64),
     SetFillColor(Color),
     SetStrokeColor(Color),
     SetFillColorAndStroke(Color, Color),
@@ -288,7 +295,7 @@ fn parse_tokens(tokens: Vec<Token>) -> crate::PdfResult<Vec<PdfOperator>> {
                     "BT" => ops.push(PdfOperator::BeginText),
                     "ET" => ops.push(PdfOperator::EndText),
                     "Tf" => {
-                        if let (Some(Name(font)), Some(Number(size))) = (stack.pop(), stack.pop()) {
+                        if let (Some(Number(size)), Some(Name(font))) = (stack.pop(), stack.pop()) {
                             ops.push(PdfOperator::SetFontAndSize(FontRef(font), size));
                         }
                     }
@@ -299,12 +306,12 @@ fn parse_tokens(tokens: Vec<Token>) -> crate::PdfResult<Vec<PdfOperator>> {
                     }
                     "Tm" => {
                         if let (
-                            Some(Number(a)),
-                            Some(Number(b)),
-                            Some(Number(c)),
-                            Some(Number(d)),
-                            Some(Number(e)),
                             Some(Number(f)),
+                            Some(Number(e)),
+                            Some(Number(d)),
+                            Some(Number(c)),
+                            Some(Number(b)),
+                            Some(Number(a)),
                         ) = (
                             stack.pop(),
                             stack.pop(),
@@ -354,16 +361,21 @@ fn parse_tokens(tokens: Vec<Token>) -> crate::PdfResult<Vec<PdfOperator>> {
                             ops.push(PdfOperator::SetTextRise(rise));
                         }
                     }
+                    "Tr" => {
+                        if let Some(Number(mode)) = stack.pop() {
+                            ops.push(PdfOperator::SetTextRenderingMode(mode as i64));
+                        }
+                    }
                     "q" => ops.push(PdfOperator::SaveState),
                     "Q" => ops.push(PdfOperator::RestoreState),
                     "cm" => {
                         if let (
-                            Some(Number(a)),
-                            Some(Number(b)),
-                            Some(Number(c)),
-                            Some(Number(d)),
-                            Some(Number(e)),
                             Some(Number(f)),
+                            Some(Number(e)),
+                            Some(Number(d)),
+                            Some(Number(c)),
+                            Some(Number(b)),
+                            Some(Number(a)),
                         ) = (
                             stack.pop(),
                             stack.pop(),
@@ -491,24 +503,74 @@ fn parse_tokens(tokens: Vec<Token>) -> crate::PdfResult<Vec<PdfOperator>> {
                             ops.push(PdfOperator::SetStrokeColorSpace(ColorSpace(cs)));
                         }
                     }
-                    "sc" => {
-                        if let Some(Name(color)) = stack.pop() {
-                            ops.push(PdfOperator::SetFillColor(Color(color)));
+                    "g" => {
+                        if let Some(Number(gray)) = stack.pop() {
+                            ops.push(PdfOperator::SetFillGray(gray));
                         }
                     }
-                    "SC" => {
-                        if let Some(Name(color)) = stack.pop() {
-                            ops.push(PdfOperator::SetStrokeColor(Color(color)));
+                    "G" => {
+                        if let Some(Number(gray)) = stack.pop() {
+                            ops.push(PdfOperator::SetStrokeGray(gray));
                         }
                     }
-                    "scn" => {
-                        if let Some(Name(color)) = stack.pop() {
-                            ops.push(PdfOperator::SetFillColor(Color(color)));
+                    "rg" => {
+                        if let (Some(Number(b)), Some(Number(g)), Some(Number(r))) =
+                            (stack.pop(), stack.pop(), stack.pop())
+                        {
+                            ops.push(PdfOperator::SetFillRGB(r, g, b));
                         }
                     }
-                    "SCN" => {
-                        if let Some(Name(color)) = stack.pop() {
-                            ops.push(PdfOperator::SetStrokeColor(Color(color)));
+                    "RG" => {
+                        if let (Some(Number(b)), Some(Number(g)), Some(Number(r))) =
+                            (stack.pop(), stack.pop(), stack.pop())
+                        {
+                            ops.push(PdfOperator::SetStrokeRGB(r, g, b));
+                        }
+                    }
+                    "k" => {
+                        if let (
+                            Some(Number(k)),
+                            Some(Number(y)),
+                            Some(Number(m)),
+                            Some(Number(c)),
+                        ) = (stack.pop(), stack.pop(), stack.pop(), stack.pop())
+                        {
+                            ops.push(PdfOperator::SetFillCMYK(c, m, y, k));
+                        }
+                    }
+                    "K" => {
+                        if let (
+                            Some(Number(k)),
+                            Some(Number(y)),
+                            Some(Number(m)),
+                            Some(Number(c)),
+                        ) = (stack.pop(), stack.pop(), stack.pop(), stack.pop())
+                        {
+                            ops.push(PdfOperator::SetStrokeCMYK(c, m, y, k));
+                        }
+                    }
+                    "sc" | "scn" | "SC" | "SCN" => {
+                        let mut pattern_name = None;
+                        if matches!(stack.last(), Some(Name(_))) {
+                            if let Some(Name(n)) = stack.pop() {
+                                pattern_name = Some(n);
+                            }
+                        }
+                        let components = stack
+                            .drain(..)
+                            .filter_map(|tok| match tok {
+                                Number(n) => Some(n),
+                                _ => None,
+                            })
+                            .collect();
+                        let color = Color {
+                            components,
+                            pattern_name,
+                        };
+                        if name.as_str() == "sc" || name.as_str() == "scn" {
+                            ops.push(PdfOperator::SetFillColor(color));
+                        } else {
+                            ops.push(PdfOperator::SetStrokeColor(color));
                         }
                     }
                     "sh" => {
@@ -534,7 +596,7 @@ fn parse_tokens(tokens: Vec<Token>) -> crate::PdfResult<Vec<PdfOperator>> {
                         }
                     }
                     "BDC" => {
-                        if let (Some(Token::Name(tag)), Some(Token::Name(_props))) =
+                        if let (Some(Token::Name(_props)), Some(Token::Name(tag))) =
                             (stack.pop(), stack.pop())
                         {
                             ops.push(PdfOperator::BeginMarkedContentWithProperties(
@@ -588,7 +650,10 @@ pub struct RenderingIntent(pub String);
 #[derive(Debug, Clone)]
 pub struct FillRule(pub String);
 #[derive(Debug, Clone)]
-pub struct Color(pub String);
+pub struct Color {
+    pub components: Vec<f64>,
+    pub pattern_name: Option<String>,
+}
 #[derive(Debug, Clone)]
 pub struct ShadingRef(pub String);
 #[derive(Debug, Clone)]

@@ -1,4 +1,6 @@
-use crate::object::{Dictionary, PdfObject, PdfString, Stream};
+use crate::object::{
+    Annotation, ColorSpace, Dictionary, PdfObject, PdfString, PropertiesDict, Stream,
+};
 use crate::PdfResult;
 
 #[derive(Debug, Clone)]
@@ -13,8 +15,8 @@ pub struct PdfDocument {
 #[derive(Debug, Clone)]
 pub struct Page {
     pub number: usize,
-    pub media_box: Rect,
-    pub crop_box: Option<Rect>,
+    pub media_box: crate::object::Rect,
+    pub crop_box: Option<crate::object::Rect>,
     pub rotate: u16,
     pub resources: ResourceDictionary,
     pub contents: Vec<StreamRef>,
@@ -24,13 +26,13 @@ pub struct Page {
 
 #[derive(Debug, Clone)]
 pub struct Catalog {
-    pub pages: PagesRef,
+    pub pages: crate::object::PagesRef,
     pub version: Option<String>,
     pub extensions: Dictionary,
     pub inner_catalog: Option<lopdf::Object>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ResourceDictionary {
     pub fonts: std::collections::HashMap<String, FontRef>,
     pub x_objects: std::collections::HashMap<String, XObjectRef>,
@@ -47,14 +49,6 @@ pub enum PdfVersion {
     V1_7,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Rect {
-    pub x1: f64,
-    pub y1: f64,
-    pub x2: f64,
-    pub y2: f64,
-}
-
 #[derive(Debug, Clone)]
 pub struct StreamRef {
     pub object_number: u64,
@@ -68,17 +62,9 @@ pub struct PageRef {
 }
 
 #[derive(Debug, Clone)]
-pub struct Annotation;
-#[derive(Debug, Clone)]
 pub struct FontRef(pub String);
 #[derive(Debug, Clone)]
 pub struct XObjectRef(pub String);
-#[derive(Debug, Clone)]
-pub struct ColorSpace;
-#[derive(Debug, Clone)]
-pub struct PropertiesDict;
-#[derive(Debug, Clone)]
-pub struct PagesRef;
 
 impl PdfDocument {
     pub fn load(data: &[u8]) -> PdfResult<Self> {
@@ -167,7 +153,9 @@ impl PdfDocument {
                 .collect(),
         );
         let pages = extract_page_refs(&doc)?;
+        eprintln!("DEBUG: extract_page_refs ok, count={}", pages.len());
         let catalog = extract_catalog(&doc)?;
+        eprintln!("DEBUG: extract_catalog ok");
         Ok(Self {
             version,
             trailer,
@@ -179,7 +167,7 @@ impl PdfDocument {
 }
 
 impl Page {
-    pub fn media_box(&self) -> &Rect {
+    pub fn media_box(&self) -> &crate::object::Rect {
         &self.media_box
     }
 
@@ -225,7 +213,7 @@ impl Page {
 }
 
 impl Catalog {
-    pub fn pages(&self) -> &PagesRef {
+    pub fn pages(&self) -> &crate::object::PagesRef {
         &self.pages
     }
 }
@@ -238,7 +226,7 @@ fn object_to_f64(obj: &lopdf::Object) -> PdfResult<f64> {
     }
 }
 
-fn extract_media_box(page: &lopdf::Object) -> PdfResult<Rect> {
+fn extract_media_box(page: &lopdf::Object) -> PdfResult<crate::object::Rect> {
     let dict = page
         .as_dict()
         .map_err(|e| crate::PdfError::Parse(e.to_string()))?;
@@ -257,10 +245,10 @@ fn extract_media_box(page: &lopdf::Object) -> PdfResult<Rect> {
     let y1 = object_to_f64(&arr[1])?;
     let x2 = object_to_f64(&arr[2])?;
     let y2 = object_to_f64(&arr[3])?;
-    Ok(Rect { x1, y1, x2, y2 })
+    Ok(crate::object::Rect { x1, y1, x2, y2 })
 }
 
-fn extract_crop_box(page: &lopdf::Object) -> Option<Rect> {
+fn extract_crop_box(page: &lopdf::Object) -> Option<crate::object::Rect> {
     let dict = page.as_dict().ok()?;
     let media_box = dict.get(b"CropBox").ok()?;
     let arr = media_box.as_array().ok()?;
@@ -271,7 +259,7 @@ fn extract_crop_box(page: &lopdf::Object) -> Option<Rect> {
     let y1 = object_to_f64(&arr[1]).ok()?;
     let x2 = object_to_f64(&arr[2]).ok()?;
     let y2 = object_to_f64(&arr[3]).ok()?;
-    Some(Rect { x1, y1, x2, y2 })
+    Some(crate::object::Rect { x1, y1, x2, y2 })
 }
 
 fn extract_rotate(page: &lopdf::Object) -> u16 {
@@ -290,15 +278,18 @@ fn extract_rotate(page: &lopdf::Object) -> u16 {
 }
 
 fn extract_resource_dictionary(page: &lopdf::Object) -> PdfResult<ResourceDictionary> {
-    let dict = page
-        .as_dict()
-        .map_err(|e| crate::PdfError::Parse(e.to_string()))?;
-    let resources = dict
-        .get(b"Resources")
-        .map_err(|e| crate::PdfError::Parse(e.to_string()))?;
-    let res_dict = resources
-        .as_dict()
-        .map_err(|e| crate::PdfError::Parse(e.to_string()))?;
+    let dict = match page.as_dict() {
+        Ok(d) => d,
+        Err(_) => return Ok(ResourceDictionary::default()),
+    };
+    let resources = match dict.get(b"Resources") {
+        Ok(r) => r,
+        Err(_) => return Ok(ResourceDictionary::default()),
+    };
+    let res_dict = match resources.as_dict() {
+        Ok(d) => d,
+        Err(_) => return Ok(ResourceDictionary::default()),
+    };
     let mut fonts = std::collections::HashMap::new();
     if let Ok(font_dict) = res_dict.get(b"Font").and_then(|f| f.as_dict()) {
         for (name, _) in font_dict.iter() {
@@ -317,11 +308,32 @@ fn extract_resource_dictionary(page: &lopdf::Object) -> PdfResult<ResourceDictio
             );
         }
     }
+    let mut color_spaces = std::collections::HashMap::new();
+    if let Ok(cs_dict) = res_dict.get(b"ColorSpace").and_then(|c| c.as_dict()) {
+        for (name, _) in cs_dict.iter() {
+            color_spaces.insert(
+                String::from_utf8_lossy(name).into_owned(),
+                ColorSpace::DeviceRGB,
+            );
+        }
+    }
+    let mut properties = std::collections::HashMap::new();
+    if let Ok(prop_dict) = res_dict.get(b"Properties").and_then(|p| p.as_dict()) {
+        for (name, _) in prop_dict.iter() {
+            properties.insert(
+                String::from_utf8_lossy(name).into_owned(),
+                PropertiesDict {
+                    name: String::from_utf8_lossy(name).into_owned(),
+                    dictionary: Dictionary::default(),
+                },
+            );
+        }
+    }
     Ok(ResourceDictionary {
         fonts,
         x_objects,
-        color_spaces: std::collections::HashMap::new(),
-        properties: std::collections::HashMap::new(),
+        color_spaces,
+        properties,
     })
 }
 
@@ -365,7 +377,10 @@ fn extract_page_refs(doc: &lopdf::Document) -> PdfResult<Vec<PageRef>> {
     let pages_number = pages_ref
         .as_reference()
         .map_err(|e| crate::PdfError::Parse(format!("as_reference failed: {}", e)))?;
-    eprintln!("DEBUG extract_page_refs: as_reference ok, id={:?}", pages_number);
+    eprintln!(
+        "DEBUG extract_page_refs: as_reference ok, id={:?}",
+        pages_number
+    );
     let pages_obj = doc
         .get_object(pages_number)
         .map_err(|e| crate::PdfError::Parse(format!("get_object failed: {}", e)))?;
@@ -381,7 +396,10 @@ fn extract_page_refs(doc: &lopdf::Document) -> PdfResult<Vec<PageRef>> {
     let kids_arr = kids
         .as_array()
         .map_err(|e| crate::PdfError::Parse(format!("as_array failed: {}", e)))?;
-    eprintln!("DEBUG extract_page_refs: Kids is array, len={}", kids_arr.len());
+    eprintln!(
+        "DEBUG extract_page_refs: Kids is array, len={}",
+        kids_arr.len()
+    );
     let mut result = Vec::new();
     for kid in kids_arr {
         if let Ok(number) = kid.as_reference() {
@@ -395,15 +413,19 @@ fn extract_page_refs(doc: &lopdf::Document) -> PdfResult<Vec<PageRef>> {
 }
 
 fn extract_catalog(doc: &lopdf::Document) -> PdfResult<Catalog> {
+    eprintln!("DEBUG extract_catalog: starting");
     let catalog_dict = doc
         .catalog()
-        .map_err(|e| crate::PdfError::Parse(e.to_string()))?;
+        .map_err(|e| crate::PdfError::Parse(format!("catalog() failed: {}", e)))?;
+    eprintln!("DEBUG extract_catalog: catalog ok");
     let pages = catalog_dict
         .get(b"Pages")
-        .map_err(|e| crate::PdfError::Parse(e.to_string()))?;
+        .map_err(|e| crate::PdfError::Parse(format!("Pages key failed: {}", e)))?;
+    eprintln!("DEBUG extract_catalog: Pages key ok");
     let _pages_number = pages
         .as_reference()
-        .map_err(|e| crate::PdfError::Parse(e.to_string()))?;
+        .map_err(|e| crate::PdfError::Parse(format!("as_reference failed: {}", e)))?;
+    eprintln!("DEBUG extract_catalog: as_reference ok");
     let extensions = match catalog_dict.get(b"Extensions") {
         Ok(obj) => match obj.as_dict() {
             Ok(d) => {
@@ -421,7 +443,10 @@ fn extract_catalog(doc: &lopdf::Document) -> PdfResult<Catalog> {
         Err(_) => Dictionary(Default::default()),
     };
     Ok(Catalog {
-        pages: PagesRef,
+        pages: crate::object::PagesRef {
+            object_number: _pages_number.0 as u64,
+            offset: 0,
+        },
         version: Some(doc.version.clone()),
         extensions,
         inner_catalog: Some(lopdf::Object::Dictionary(catalog_dict.clone())),

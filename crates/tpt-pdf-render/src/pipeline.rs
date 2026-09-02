@@ -30,7 +30,7 @@ impl Rasterizer {
     pub fn rasterize(
         &self,
         _triangles: &[Triangle],
-        _bounds: tpt_pdf_core::document::Rect,
+        _bounds: tpt_pdf_core::object::Rect,
     ) -> crate::target::Bitmap {
         todo!("Implement rasterization")
     }

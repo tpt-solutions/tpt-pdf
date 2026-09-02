@@ -7,9 +7,9 @@ pub mod pipeline;
 pub mod target;
 
 pub use color::{Color, ColorManager, ColorSpace};
-pub use executor::{GraphicsState, OperatorExecutor, RenderingContext};
-pub use font::{FontRenderer, GlyphBitmap, HintingMode, SubpixelMode};
-pub use image::{Image, ImageDecoder, ImageFormat};
+pub use executor::{GraphicsState, Matrix, OperatorExecutor, Path, RenderResources, RenderingContext, TextRenderingMode};
+pub use font::{Font, FontRenderer, GlyphBitmap, GlyphId, HintingMode, SubpixelMode};
+pub use image::{Image, ImageDecoder, ImageFormat, ImageParams};
 pub use page::PageRenderer;
 pub use pipeline::{BlendMode, Blender, GraphicsPipeline, PathTessellator, Rasterizer};
 pub use target::{

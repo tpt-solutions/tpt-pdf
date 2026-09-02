@@ -1,4 +1,4 @@
-use tpt_pdf_core::document::Rect;
+use tpt_pdf_core::object::Rect;
 
 pub struct InteractiveFeatures {
     pub zoom: ZoomController,

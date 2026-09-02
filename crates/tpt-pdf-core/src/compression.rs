@@ -14,11 +14,7 @@ pub fn decode_stream(stream: &crate::Stream) -> crate::PdfResult<Vec<u8>> {
                     .map_err(|e| crate::PdfError::Parse(format!("FlateDecode error: {}", e)))?;
                 out
             }
-            crate::Filter::LzwDecode => {
-                return Err(crate::PdfError::Unsupported(
-                    "LzwDecode not yet implemented".into(),
-                ));
-            }
+            crate::Filter::LzwDecode => decode_lzw(&data)?,
             crate::Filter::Ascii85Decode => {
                 let decoded = decode_ascii85(&data)
                     .map_err(|e| crate::PdfError::Parse(format!("Ascii85Decode error: {}", e)))?;
@@ -47,6 +43,96 @@ pub fn decode_stream(stream: &crate::Stream) -> crate::PdfResult<Vec<u8>> {
         };
     }
     Ok(data)
+}
+
+fn decode_lzw(data: &[u8]) -> PdfResult<Vec<u8>> {
+    if data.len() < 2 {
+        return Err(crate::PdfError::Parse("LZW data too short".into()));
+    }
+    let early_change = data[0];
+    let mut pos = 1;
+    let mut output = Vec::new();
+    let mut code_size = 9;
+    let mut next_code = 258;
+    let mut table: Vec<Option<Vec<u8>>> = Vec::with_capacity(4096);
+    for i in 0..256 {
+        table.push(Some(vec![i as u8]));
+    }
+    table.push(None);
+    table.push(None);
+
+    let mut prev: Option<Vec<u8>> = None;
+    let mut bit_pos = 0usize;
+
+    'decode: while pos < data.len() || bit_pos > 0 {
+        let code = read_code(&data[pos..], &mut bit_pos, code_size)?;
+        pos += bit_pos / 8;
+        bit_pos %= 8;
+
+        if code == 256 {
+            code_size = 9;
+            next_code = 258;
+            table.truncate(258);
+            prev = None;
+            continue;
+        }
+        if code == 257 {
+            break 'decode;
+        }
+        let entry: Option<Vec<u8>>;
+        let first_byte: u8;
+        let code_usize = code as usize;
+        if code_usize < table.len() {
+            entry = table[code_usize].clone();
+            first_byte = entry.as_ref().map(|v| v[0]).unwrap_or(0);
+        } else if let Some(ref p) = prev {
+            let mut e = p.clone();
+            first_byte = p[0];
+            e.push(first_byte);
+            entry = Some(e);
+        } else {
+            return Err(crate::PdfError::Parse("Invalid LZW code".into()));
+        };
+        if let Some(ref bytes) = entry {
+            output.extend_from_slice(bytes);
+        }
+        if let Some(ref p) = prev {
+            if next_code < 4096 {
+                table.push(Some({
+                    let mut e = p.clone();
+                    e.push(first_byte);
+                    e
+                }));
+                next_code += 1;
+                if next_code > (1 << code_size) && code_size < 12 {
+                    code_size += 1;
+                }
+            }
+        }
+        prev = entry;
+        if next_code > (1 << code_size) + early_change as usize && code_size < 12 {
+            code_size += 1;
+        }
+    }
+    Ok(output)
+}
+
+fn read_code(data: &[u8], bit_pos: &mut usize, code_size: usize) -> PdfResult<u16> {
+    if data.is_empty() {
+        return Err(crate::PdfError::Parse("Unexpected end of LZW data".into()));
+    }
+    let mut code: u16 = 0;
+    for i in 0..code_size {
+        let byte_idx = (*bit_pos + i) / 8;
+        let bit_idx = (*bit_pos + i) % 8;
+        if byte_idx >= data.len() {
+            break;
+        }
+        let bit = (data[byte_idx] >> bit_idx) & 1;
+        code |= (bit as u16) << i;
+    }
+    *bit_pos += code_size;
+    Ok(code)
 }
 
 fn decode_ascii85(data: &[u8]) -> PdfResult<Vec<u8>> {

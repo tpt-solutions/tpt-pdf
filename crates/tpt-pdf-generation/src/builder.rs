@@ -1,6 +1,6 @@
 use lopdf::{Dictionary, Object, Stream};
 use std::io::Write;
-use tpt_pdf_core::document::Rect;
+use tpt_pdf_core::object::Rect;
 use tpt_pdf_core::PdfDocument;
 
 pub struct PdfBuilder {
@@ -58,12 +58,15 @@ impl PdfBuilder {
                 (b"Type".to_vec(), Object::Name(b"Page".to_vec())),
                 (b"Parent".to_vec(), Object::Reference(pages_id)),
                 (b"Contents".to_vec(), Object::Reference(content_id)),
-                (b"MediaBox".to_vec(), Object::Array(vec![
-                    Object::Real(0.0),
-                    Object::Real(0.0),
-                    Object::Real(w as f32),
-                    Object::Real(h as f32),
-                ])),
+                (
+                    b"MediaBox".to_vec(),
+                    Object::Array(vec![
+                        Object::Real(0.0),
+                        Object::Real(0.0),
+                        Object::Real(w as f32),
+                        Object::Real(h as f32),
+                    ]),
+                ),
             ]
             .into_iter()
             .collect::<Dictionary>();
@@ -101,22 +104,40 @@ impl PdfBuilder {
             let info_id = self.next_object_id();
             let mut entries = vec![];
             if let Some(ref title) = self.metadata.title {
-                entries.push((b"Title".to_vec(), Object::String(title.clone().into(), lopdf::StringFormat::Literal)));
+                entries.push((
+                    b"Title".to_vec(),
+                    Object::String(title.clone().into(), lopdf::StringFormat::Literal),
+                ));
             }
             if let Some(ref author) = self.metadata.author {
-                entries.push((b"Author".to_vec(), Object::String(author.clone().into(), lopdf::StringFormat::Literal)));
+                entries.push((
+                    b"Author".to_vec(),
+                    Object::String(author.clone().into(), lopdf::StringFormat::Literal),
+                ));
             }
             if let Some(ref subject) = self.metadata.subject {
-                entries.push((b"Subject".to_vec(), Object::String(subject.clone().into(), lopdf::StringFormat::Literal)));
+                entries.push((
+                    b"Subject".to_vec(),
+                    Object::String(subject.clone().into(), lopdf::StringFormat::Literal),
+                ));
             }
             if let Some(ref keywords) = self.metadata.keywords {
-                entries.push((b"Keywords".to_vec(), Object::String(keywords.clone().into(), lopdf::StringFormat::Literal)));
+                entries.push((
+                    b"Keywords".to_vec(),
+                    Object::String(keywords.clone().into(), lopdf::StringFormat::Literal),
+                ));
             }
             if let Some(ref creator) = self.metadata.creator {
-                entries.push((b"Creator".to_vec(), Object::String(creator.clone().into(), lopdf::StringFormat::Literal)));
+                entries.push((
+                    b"Creator".to_vec(),
+                    Object::String(creator.clone().into(), lopdf::StringFormat::Literal),
+                ));
             }
             if let Some(ref producer) = self.metadata.producer {
-                entries.push((b"Producer".to_vec(), Object::String(producer.clone().into(), lopdf::StringFormat::Literal)));
+                entries.push((
+                    b"Producer".to_vec(),
+                    Object::String(producer.clone().into(), lopdf::StringFormat::Literal),
+                ));
             }
             let info = entries.into_iter().collect::<Dictionary>();
             self.document

@@ -1,5 +1,5 @@
 use crate::extractor::{Table, TableCell, TextBlock};
-use tpt_pdf_core::document::Rect;
+use tpt_pdf_core::object::Rect;
 
 pub struct TableDetector {
     pub min_row_gap: f64,
@@ -86,51 +86,148 @@ impl TableDetector {
     }
 
     fn build_tables(&self, rows: Vec<Vec<TextBlock>>) -> Vec<Table> {
-        let mut tables = Vec::new();
-
-        for row in rows {
-            if row.len() < self.min_cells {
-                continue;
-            }
-
-            let cells: Vec<TableCell> = row
-                .iter()
-                .map(|block| TableCell {
-                    text: block.text.clone(),
-                    bbox: block.bbox,
-                    row_span: 1,
-                    col_span: 1,
-                })
-                .collect();
-
-            let y1 = row
-                .iter()
-                .map(|b| b.bbox.y1)
-                .reduce(f64::min)
-                .unwrap_or(0.0);
-            let y2 = row
-                .iter()
-                .map(|b| b.bbox.y2)
-                .reduce(f64::max)
-                .unwrap_or(0.0);
-            let x1 = row
-                .iter()
-                .map(|b| b.bbox.x1)
-                .reduce(f64::min)
-                .unwrap_or(0.0);
-            let x2 = row
-                .iter()
-                .map(|b| b.bbox.x2)
-                .reduce(f64::max)
-                .unwrap_or(0.0);
-
-            tables.push(Table {
-                bbox: Rect { x1, y1, x2, y2 },
-                rows: vec![cells],
-                has_header: false,
-            });
+        if rows.len() < 2 {
+            return Vec::new();
         }
 
+        let column_boundaries = self.compute_column_boundaries(&rows);
+        if column_boundaries.len() < 2 {
+            return Vec::new();
+        }
+
+        let mut tables = Vec::new();
+        let mut table_rows: Vec<Vec<TableCell>> = Vec::new();
+
+        for row in rows {
+            let cells = self.assign_cells_to_columns(&row, &column_boundaries);
+            if cells.is_empty() {
+                continue;
+            }
+            table_rows.push(cells);
+        }
+
+        if table_rows.len() < 2 {
+            return Vec::new();
+        }
+
+        let y1 = table_rows
+            .iter()
+            .flat_map(|r| r.iter().map(|c| c.bbox.y1))
+            .reduce(f64::min)
+            .unwrap_or(0.0);
+        let y2 = table_rows
+            .iter()
+            .flat_map(|r| r.iter().map(|c| c.bbox.y2))
+            .reduce(f64::max)
+            .unwrap_or(0.0);
+        let x1 = table_rows
+            .iter()
+            .flat_map(|r| r.iter().map(|c| c.bbox.x1))
+            .reduce(f64::min)
+            .unwrap_or(0.0);
+        let x2 = table_rows
+            .iter()
+            .flat_map(|r| r.iter().map(|c| c.bbox.x2))
+            .reduce(f64::max)
+            .unwrap_or(0.0);
+
+        let has_header = table_rows
+            .first()
+            .map(|r| r.iter().any(|c| c.is_bold))
+            .unwrap_or(false);
+
+        tables.push(Table {
+            bbox: Rect { x1, y1, x2, y2 },
+            rows: table_rows,
+            has_header,
+        });
         tables
+    }
+
+    fn compute_column_boundaries(&self, rows: &[Vec<TextBlock>]) -> Vec<f64> {
+        let mut boundaries: Vec<f64> = Vec::new();
+        for row in rows {
+            for block in row {
+                boundaries.push(block.bbox.x1);
+                boundaries.push(block.bbox.x2);
+            }
+        }
+        boundaries.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        boundaries.dedup_by(|a, b| (*a - *b).abs() < self.alignment_tolerance);
+        boundaries
+    }
+
+    fn assign_cells_to_columns(&self, row: &[TextBlock], boundaries: &[f64]) -> Vec<TableCell> {
+        if row.is_empty() || boundaries.len() < 2 {
+            return Vec::new();
+        }
+
+        let mut cells = Vec::new();
+        let mut block_idx = 0;
+        for i in 0..boundaries.len() - 1 {
+            let col_x1 = boundaries[i];
+            let col_x2 = boundaries[i + 1];
+            let mut merged_text = String::new();
+            let mut merged_bbox = Rect {
+                x1: col_x1,
+                y1: f64::MAX,
+                x2: col_x2,
+                y2: f64::MIN,
+            };
+            let mut has_bold = false;
+            let mut has_italic = false;
+            let mut font = String::new();
+            let mut font_size = 12.0;
+            let span = 1;
+            let mut consumed = false;
+
+            while block_idx < row.len() {
+                let block = &row[block_idx];
+                if block.bbox.x2 <= col_x1 + self.alignment_tolerance {
+                    block_idx += 1;
+                    continue;
+                }
+                if block.bbox.x1 >= col_x2 - self.alignment_tolerance {
+                    break;
+                }
+                if !merged_text.is_empty() {
+                    merged_text.push(' ');
+                }
+                merged_text.push_str(&block.text);
+                merged_bbox.x1 = merged_bbox.x1.min(block.bbox.x1);
+                merged_bbox.y1 = merged_bbox.y1.min(block.bbox.y1);
+                merged_bbox.x2 = merged_bbox.x2.max(block.bbox.x2);
+                merged_bbox.y2 = merged_bbox.y2.max(block.bbox.y2);
+                has_bold = has_bold || block.is_bold;
+                has_italic = has_italic || block.is_italic;
+                font = if font.is_empty() {
+                    block.font.clone()
+                } else {
+                    font
+                };
+                font_size = if font_size == 12.0 {
+                    block.font_size
+                } else {
+                    font_size
+                };
+                consumed = true;
+                block_idx += 1;
+            }
+
+            if consumed && !merged_text.trim().is_empty() {
+                cells.push(TableCell {
+                    text: merged_text,
+                    bbox: merged_bbox,
+                    row_span: 1,
+                    col_span: span,
+                    is_bold: has_bold,
+                    is_italic: has_italic,
+                    font,
+                    font_size,
+                });
+            }
+        }
+
+        cells
     }
 }

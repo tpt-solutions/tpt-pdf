@@ -1,20 +1,161 @@
-use std::collections::VecDeque;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use tpt_pdf_intelligence::content_stream::PdfOperator;
 
+use crate::color::{Color, ColorSpace};
+use crate::font::{Font, FontRenderer};
+use crate::target::RenderTarget;
+
+/// Fallback horizontal advance (as a fraction of font size) used when no font
+/// program could be resolved at all, so text still advances in roughly the
+/// right place for subsequent positioning operators even though it can't be drawn.
+const NO_FONT_ADVANCE_EM: f64 = 0.5;
+
+/// A 2D affine transform, `[a b c d e f]` in PDF's convention:
+/// `x' = a*x + c*y + e`, `y' = b*x + d*y + f`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Matrix {
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub d: f64,
+    pub e: f64,
+    pub f: f64,
+}
+
+impl Matrix {
+    pub const IDENTITY: Matrix = Matrix {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        e: 0.0,
+        f: 0.0,
+    };
+
+    pub fn translation(tx: f64, ty: f64) -> Self {
+        Matrix {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            e: tx,
+            f: ty,
+        }
+    }
+
+    pub fn scale(sx: f64, sy: f64) -> Self {
+        Matrix {
+            a: sx,
+            b: 0.0,
+            c: 0.0,
+            d: sy,
+            e: 0.0,
+            f: 0.0,
+        }
+    }
+
+    /// Composes `self` applied first, then `other`.
+    pub fn then(&self, other: &Matrix) -> Matrix {
+        Matrix {
+            a: other.a * self.a + other.c * self.b,
+            b: other.b * self.a + other.d * self.b,
+            c: other.a * self.c + other.c * self.d,
+            d: other.b * self.c + other.d * self.d,
+            e: other.a * self.e + other.c * self.f + other.e,
+            f: other.b * self.e + other.d * self.f + other.f,
+        }
+    }
+
+    pub fn apply(&self, x: f64, y: f64) -> (f64, f64) {
+        (self.a * x + self.c * y + self.e, self.b * x + self.d * y + self.f)
+    }
+
+    pub fn to_tiny_skia(self) -> tiny_skia::Transform {
+        tiny_skia::Transform::from_row(
+            self.a as f32,
+            self.b as f32,
+            self.c as f32,
+            self.d as f32,
+            self.e as f32,
+            self.f as f32,
+        )
+    }
+}
+
+impl Default for Matrix {
+    fn default() -> Self {
+        Matrix::IDENTITY
+    }
+}
+
+/// A device-space path, built by transforming each construction operator's
+/// coordinates through the CTM in effect when it executed.
+#[derive(Debug, Clone, Default)]
+pub struct Path {
+    pub segments: Vec<PathSegment>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum PathSegment {
+    MoveTo(f32, f32),
+    LineTo(f32, f32),
+    CubicTo(f32, f32, f32, f32, f32, f32),
+    Close,
+}
+
+impl Path {
+    pub fn is_empty(&self) -> bool {
+        self.segments.is_empty()
+    }
+
+    pub fn to_tiny_skia(&self) -> Option<tiny_skia::Path> {
+        let mut pb = tiny_skia::PathBuilder::new();
+        for seg in &self.segments {
+            match *seg {
+                PathSegment::MoveTo(x, y) => pb.move_to(x, y),
+                PathSegment::LineTo(x, y) => pb.line_to(x, y),
+                PathSegment::CubicTo(x1, y1, x2, y2, x3, y3) => pb.cubic_to(x1, y1, x2, y2, x3, y3),
+                PathSegment::Close => pb.close(),
+            }
+        }
+        pb.finish()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextRenderingMode {
+    Fill,
+    Stroke,
+    FillStroke,
+    Invisible,
+}
+
+impl TextRenderingMode {
+    fn from_code(code: i64) -> Self {
+        match code {
+            1 => TextRenderingMode::Stroke,
+            2 => TextRenderingMode::FillStroke,
+            3 | 7 => TextRenderingMode::Invisible,
+            _ => TextRenderingMode::Fill,
+        }
+    }
+}
+
+/// The subset of PDF graphics state saved/restored by `q`/`Q`.
+#[derive(Debug, Clone)]
 pub struct GraphicsState {
     pub ctm: Matrix,
     pub line_width: f64,
-    pub line_cap: LineCap,
-    pub line_join: LineJoin,
+    pub line_cap: tiny_skia::LineCap,
+    pub line_join: tiny_skia::LineJoin,
     pub miter_limit: f64,
-    pub dash_pattern: DashPattern,
-    pub rendering_intent: RenderingIntent,
-    pub flatness: f64,
-    pub fill_color_space: ColorSpace,
-    pub stroke_color_space: ColorSpace,
+    pub fill_color_space: Option<ColorSpace>,
+    pub stroke_color_space: Option<ColorSpace>,
     pub fill_color: Color,
     pub stroke_color: Color,
-    pub font: FontRef,
+    pub font_name: Option<String>,
     pub font_size: f64,
     pub character_spacing: f64,
     pub word_spacing: f64,
@@ -22,40 +163,666 @@ pub struct GraphicsState {
     pub text_leading: f64,
     pub text_rendering_mode: TextRenderingMode,
     pub text_rise: f64,
-    pub text_matrix: Matrix,
-    pub text_line_matrix: Matrix,
 }
 
-pub struct RenderingContext {
-    pub graphics_state_stack: VecDeque<GraphicsState>,
-    pub current_path: Path,
-    pub clipping_path: Option<Path>,
-    pub transparency_group: Option<TransparencyGroup>,
-}
-
-pub struct OperatorExecutor {
-    pub context: RenderingContext,
-    pub resources: tpt_pdf_core::document::ResourceDictionary,
-}
-
-impl OperatorExecutor {
-    pub fn execute(
-        &mut self,
-        _operators: &[PdfOperator],
-        _target: &mut impl crate::target::RenderTarget,
-    ) -> crate::PdfResult<()> {
-        todo!("Implement operator execution engine")
+impl Default for GraphicsState {
+    fn default() -> Self {
+        GraphicsState {
+            ctm: Matrix::IDENTITY,
+            line_width: 1.0,
+            line_cap: tiny_skia::LineCap::Butt,
+            line_join: tiny_skia::LineJoin::Miter,
+            miter_limit: 10.0,
+            fill_color_space: None,
+            stroke_color_space: None,
+            fill_color: Color::BLACK,
+            stroke_color: Color::BLACK,
+            font_name: None,
+            font_size: 0.0,
+            character_spacing: 0.0,
+            word_spacing: 0.0,
+            horizontal_scaling: 100.0,
+            text_leading: 0.0,
+            text_rendering_mode: TextRenderingMode::Fill,
+            text_rise: 0.0,
+        }
     }
 }
 
-pub struct Path;
-pub struct TransparencyGroup;
-pub struct Matrix;
-pub struct LineCap;
-pub struct LineJoin;
-pub struct DashPattern;
-pub struct RenderingIntent;
-pub struct ColorSpace;
-pub struct Color;
-pub struct FontRef;
-pub struct TextRenderingMode;
+/// Per-content-stream state that is *not* part of the saved/restored graphics
+/// state: the path under construction, and the text object's matrices (which
+/// reset at `BT`, independent of `q`/`Q`).
+#[derive(Debug, Default)]
+pub struct RenderingContext {
+    pub current_path: Path,
+    pub current_point: (f64, f64),
+    pub subpath_start: (f64, f64),
+    pub text_matrix: Matrix,
+    pub text_line_matrix: Matrix,
+    /// Set by `W`/`W*`; consumed (and cleared) by the next path-painting operator.
+    /// Clip enforcement itself is deferred to Phase 4 ("Clipping paths").
+    pending_clip: bool,
+}
+
+/// Read-only access to the raw document needed to resolve resources
+/// (embedded font programs, image XObjects) that `tpt-pdf-core`'s
+/// `ResourceDictionary` doesn't yet carry bytes for.
+pub struct RenderResources<'a> {
+    pub doc: &'a lopdf::Document,
+    pub dict: Option<&'a lopdf::Dictionary>,
+}
+
+pub struct OperatorExecutor {
+    pub state: GraphicsState,
+    pub state_stack: Vec<GraphicsState>,
+    pub context: RenderingContext,
+    fonts: HashMap<String, Option<Rc<Font>>>,
+}
+
+const MAX_XOBJECT_DEPTH: u32 = 12;
+
+impl OperatorExecutor {
+    pub fn new(initial_state: GraphicsState) -> Self {
+        OperatorExecutor {
+            state: initial_state,
+            state_stack: Vec::new(),
+            context: RenderingContext::default(),
+            fonts: HashMap::new(),
+        }
+    }
+
+    pub fn execute(
+        &mut self,
+        operators: &[PdfOperator],
+        resources: &RenderResources,
+        target: &mut impl RenderTarget,
+    ) -> crate::PdfResult<()> {
+        self.execute_with_depth(operators, resources, target, 0)
+    }
+
+    fn execute_with_depth(
+        &mut self,
+        operators: &[PdfOperator],
+        resources: &RenderResources,
+        target: &mut impl RenderTarget,
+        depth: u32,
+    ) -> crate::PdfResult<()> {
+        for op in operators {
+            self.execute_one(op, resources, target, depth)?;
+        }
+        Ok(())
+    }
+
+    fn execute_one(
+        &mut self,
+        op: &PdfOperator,
+        resources: &RenderResources,
+        target: &mut impl RenderTarget,
+        depth: u32,
+    ) -> crate::PdfResult<()> {
+        use PdfOperator::*;
+        match op {
+            BeginText => {
+                self.context.text_matrix = Matrix::IDENTITY;
+                self.context.text_line_matrix = Matrix::IDENTITY;
+            }
+            EndText => {}
+            SetFontAndSize(font_ref, size) => {
+                self.state.font_name = Some(font_ref.0.clone());
+                self.state.font_size = *size;
+            }
+            SetTextLeading(leading) => self.state.text_leading = *leading,
+            SetTextMatrix(a, b, c, d, e, f) => {
+                let m = Matrix {
+                    a: *a,
+                    b: *b,
+                    c: *c,
+                    d: *d,
+                    e: *e,
+                    f: *f,
+                };
+                self.context.text_matrix = m;
+                self.context.text_line_matrix = m;
+            }
+            MoveTextPosition(tx, ty) => {
+                let m = Matrix::translation(*tx, *ty).then(&self.context.text_line_matrix);
+                self.context.text_line_matrix = m;
+                self.context.text_matrix = m;
+            }
+            ShowText(text) => self.show_text(&text.0, resources, target)?,
+            ShowTextWithPositioning(elements) => {
+                for element in elements {
+                    if element.adjustment != 0.0 {
+                        let tx = -element.adjustment / 1000.0 * self.state.font_size
+                            * (self.state.horizontal_scaling / 100.0);
+                        let m = Matrix::translation(tx, 0.0).then(&self.context.text_matrix);
+                        self.context.text_matrix = m;
+                    }
+                    self.show_text(&element.text, resources, target)?;
+                }
+            }
+            SetCharacterSpacing(v) => self.state.character_spacing = *v,
+            SetWordSpacing(v) => self.state.word_spacing = *v,
+            SetHorizontalScaling(v) => self.state.horizontal_scaling = *v,
+            SetTextRise(v) => self.state.text_rise = *v,
+            SetTextRenderingMode(mode) => self.state.text_rendering_mode = TextRenderingMode::from_code(*mode),
+            SaveState => self.state_stack.push(self.state.clone()),
+            RestoreState => {
+                if let Some(s) = self.state_stack.pop() {
+                    self.state = s;
+                }
+            }
+            ConcatenateMatrix(a, b, c, d, e, f) => {
+                let m = Matrix {
+                    a: *a,
+                    b: *b,
+                    c: *c,
+                    d: *d,
+                    e: *e,
+                    f: *f,
+                };
+                self.state.ctm = m.then(&self.state.ctm);
+            }
+            SetLineWidth(w) => self.state.line_width = *w,
+            SetLineCap(cap) => {
+                self.state.line_cap = match cap.0 {
+                    1 => tiny_skia::LineCap::Round,
+                    2 => tiny_skia::LineCap::Square,
+                    _ => tiny_skia::LineCap::Butt,
+                }
+            }
+            SetLineJoin(join) => {
+                self.state.line_join = match join.0 {
+                    1 => tiny_skia::LineJoin::Round,
+                    2 => tiny_skia::LineJoin::Bevel,
+                    _ => tiny_skia::LineJoin::Miter,
+                }
+            }
+            SetMiterLimit(m) => self.state.miter_limit = *m,
+            // Dash arrays aren't modeled by the content-stream parser yet, and
+            // rendering intent has no effect without ICC-managed color (Phase 6).
+            SetLineDashPattern(_) | SetRenderingIntent(_) | SetFlatness(_) => {}
+            MoveTo(x, y) => self.move_to(*x, *y),
+            LineTo(x, y) => self.line_to(*x, *y),
+            CurveTo(x1, y1, x2, y2, x3, y3) => self.curve_to(*x1, *y1, *x2, *y2, *x3, *y3),
+            CurveToV(x2, y2, x3, y3) => {
+                let (x1, y1) = self.context.current_point;
+                self.curve_to(x1, y1, *x2, *y2, *x3, *y3)
+            }
+            CurveToY(x1, y1, x3, y3) => self.curve_to(*x1, *y1, *x3, *y3, *x3, *y3),
+            Rectangle(x, y, w, h) => {
+                self.move_to(*x, *y);
+                self.line_to(*x + *w, *y);
+                self.line_to(*x + *w, *y + *h);
+                self.line_to(*x, *y + *h);
+                self.close_path();
+            }
+            ClosePath => self.close_path(),
+            Stroke => {
+                self.paint_stroke(target);
+                self.finish_path(target);
+            }
+            Fill(rule) => {
+                self.paint_fill(target, rule.0 == "EvenOdd");
+                self.finish_path(target);
+            }
+            FillAndStroke(rule) => {
+                self.paint_fill(target, rule.0 == "EvenOdd");
+                self.paint_stroke(target);
+                self.finish_path(target);
+            }
+            EndPath => self.finish_path(target),
+            Clip(_) | EvenOddClip => self.context.pending_clip = true,
+            SetFillColorSpace(cs) => self.state.fill_color_space = ColorSpace::from_name(&cs.0),
+            SetStrokeColorSpace(cs) => self.state.stroke_color_space = ColorSpace::from_name(&cs.0),
+            SetFillGray(g) => {
+                self.state.fill_color_space = Some(ColorSpace::DeviceGray);
+                self.state.fill_color = Color::gray(*g);
+            }
+            SetStrokeGray(g) => {
+                self.state.stroke_color_space = Some(ColorSpace::DeviceGray);
+                self.state.stroke_color = Color::gray(*g);
+            }
+            SetFillRGB(r, g, b) => {
+                self.state.fill_color_space = Some(ColorSpace::DeviceRGB);
+                self.state.fill_color = Color::rgb(*r, *g, *b);
+            }
+            SetStrokeRGB(r, g, b) => {
+                self.state.stroke_color_space = Some(ColorSpace::DeviceRGB);
+                self.state.stroke_color = Color::rgb(*r, *g, *b);
+            }
+            SetFillCMYK(c, m, y, k) => {
+                self.state.fill_color_space = Some(ColorSpace::DeviceCMYK);
+                self.state.fill_color = Color::cmyk(*c, *m, *y, *k);
+            }
+            SetStrokeCMYK(c, m, y, k) => {
+                self.state.stroke_color_space = Some(ColorSpace::DeviceCMYK);
+                self.state.stroke_color = Color::cmyk(*c, *m, *y, *k);
+            }
+            SetFillColor(color) => {
+                if !color.components.is_empty() {
+                    self.state.fill_color =
+                        Color::from_components(&color.components, self.state.fill_color_space);
+                }
+            }
+            SetStrokeColor(color) => {
+                if !color.components.is_empty() {
+                    self.state.stroke_color =
+                        Color::from_components(&color.components, self.state.stroke_color_space);
+                }
+            }
+            SetFillColorAndStroke(fill, stroke) => {
+                if !fill.components.is_empty() {
+                    self.state.fill_color =
+                        Color::from_components(&fill.components, self.state.fill_color_space);
+                }
+                if !stroke.components.is_empty() {
+                    self.state.stroke_color =
+                        Color::from_components(&stroke.components, self.state.stroke_color_space);
+                }
+            }
+            // Shading patterns, inline images and marked content are out of
+            // scope for basic rendering.
+            Shade(_) | BeginInlineImage | InlineImageData(_) | EndInlineImage
+            | BeginMarkedContent(_) | BeginMarkedContentWithProperties(_, _) | EndMarkedContent => {}
+            DrawXObject(xobject_ref) => self.draw_xobject(&xobject_ref.0, resources, target, depth)?,
+        }
+        Ok(())
+    }
+
+    fn move_to(&mut self, x: f64, y: f64) {
+        self.context.current_point = (x, y);
+        self.context.subpath_start = (x, y);
+        let (dx, dy) = self.state.ctm.apply(x, y);
+        self.context
+            .current_path
+            .segments
+            .push(PathSegment::MoveTo(dx as f32, dy as f32));
+    }
+
+    fn line_to(&mut self, x: f64, y: f64) {
+        self.context.current_point = (x, y);
+        let (dx, dy) = self.state.ctm.apply(x, y);
+        self.context
+            .current_path
+            .segments
+            .push(PathSegment::LineTo(dx as f32, dy as f32));
+    }
+
+    fn curve_to(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) {
+        self.context.current_point = (x3, y3);
+        let (d1x, d1y) = self.state.ctm.apply(x1, y1);
+        let (d2x, d2y) = self.state.ctm.apply(x2, y2);
+        let (d3x, d3y) = self.state.ctm.apply(x3, y3);
+        self.context.current_path.segments.push(PathSegment::CubicTo(
+            d1x as f32, d1y as f32, d2x as f32, d2y as f32, d3x as f32, d3y as f32,
+        ));
+    }
+
+    fn close_path(&mut self) {
+        self.context.current_path.segments.push(PathSegment::Close);
+        self.context.current_point = self.context.subpath_start;
+    }
+
+    fn paint_fill(&mut self, target: &mut impl RenderTarget, even_odd: bool) {
+        if !self.context.current_path.is_empty() {
+            target.fill_path(&self.context.current_path, self.state.fill_color, even_odd);
+        }
+    }
+
+    fn paint_stroke(&mut self, target: &mut impl RenderTarget) {
+        if !self.context.current_path.is_empty() {
+            // Line width is specified in user space; approximate its device-space
+            // scale via the CTM's average axis scale (ignores skew/rotation magnitude
+            // changes, adequate for basic, non-skewed page content).
+            let (sx, sy) = (
+                (self.state.ctm.a.powi(2) + self.state.ctm.b.powi(2)).sqrt(),
+                (self.state.ctm.c.powi(2) + self.state.ctm.d.powi(2)).sqrt(),
+            );
+            let scale = ((sx + sy) / 2.0).max(1e-6);
+            let device_width = (self.state.line_width * scale).max(1.0 / scale.max(1.0));
+            target.stroke_path(
+                &self.context.current_path,
+                self.state.stroke_color,
+                device_width.max(0.1),
+                self.state.line_cap,
+                self.state.line_join,
+                self.state.miter_limit,
+            );
+        }
+    }
+
+    fn finish_path(&mut self, _target: &mut impl RenderTarget) {
+        // Clip enforcement is deferred to Phase 4; we still track and clear the
+        // pending flag so operator sequencing stays spec-accurate for later work.
+        self.context.pending_clip = false;
+        self.context.current_path = Path::default();
+    }
+
+    fn resolve_font(&mut self, resources: &RenderResources) -> Option<Rc<Font>> {
+        let name = self.state.font_name.clone().unwrap_or_default();
+        if let Some(cached) = self.fonts.get(&name) {
+            return cached.clone();
+        }
+        let bytes = resources
+            .dict
+            .and_then(|dict| resolve_font_program(resources.doc, dict, &name));
+        let font = bytes
+            .and_then(|b| Font::from_bytes(b).ok())
+            .or_else(Font::load_system_fallback)
+            .map(Rc::new);
+        self.fonts.insert(name, font.clone());
+        font
+    }
+
+    fn show_text(
+        &mut self,
+        bytes: &[u8],
+        resources: &RenderResources,
+        target: &mut impl RenderTarget,
+    ) -> crate::PdfResult<()> {
+        if self.state.font_size == 0.0 {
+            return Ok(());
+        }
+        let font = self.resolve_font(resources);
+        let renderer = font.as_ref().map(|f| FontRenderer::new((**f).clone()));
+        let visible = self.state.text_rendering_mode != TextRenderingMode::Invisible;
+        let th = self.state.horizontal_scaling / 100.0;
+
+        // Text bytes are decoded as Latin-1/UTF-8 best-effort; simple (single-byte)
+        // fonts are assumed. CID/Type0 composite fonts are Phase 5 scope.
+        let text = String::from_utf8(bytes.to_vec())
+            .unwrap_or_else(|_| bytes.iter().map(|&b| b as char).collect());
+
+        for ch in text.chars() {
+            let glyph_id = font.as_ref().and_then(|f| f.glyph_index(ch));
+            let upm = font.as_ref().map(|f| f.units_per_em().max(1.0)).unwrap_or(1.0);
+
+            let mut raw_advance = 0.0;
+            if let (Some(font), Some(renderer), Some(gid)) = (&font, &renderer, glyph_id) {
+                raw_advance = font.advance_width(gid);
+                if visible {
+                    let glyph_scale = Matrix::scale(1.0 / upm, 1.0 / upm);
+                    let text_params = Matrix {
+                        a: self.state.font_size * th,
+                        b: 0.0,
+                        c: 0.0,
+                        d: self.state.font_size,
+                        e: 0.0,
+                        f: self.state.text_rise,
+                    };
+                    let trm = text_params
+                        .then(&self.context.text_matrix)
+                        .then(&self.state.ctm);
+                    let glyph_to_device = glyph_scale.then(&trm);
+                    if let Some(bitmap) = renderer.render_glyph(gid, &glyph_to_device)? {
+                        let color = match self.state.text_rendering_mode {
+                            TextRenderingMode::Stroke => self.state.stroke_color,
+                            _ => self.state.fill_color,
+                        };
+                        target.draw_glyph_bitmap(&bitmap, color);
+                    }
+                }
+            }
+
+            let word_spacing = if ch == ' ' { self.state.word_spacing } else { 0.0 };
+            let advance_em = if font.is_some() {
+                raw_advance / upm
+            } else {
+                NO_FONT_ADVANCE_EM
+            };
+            let tx = (advance_em * self.state.font_size + self.state.character_spacing + word_spacing) * th;
+            let m = Matrix::translation(tx, 0.0).then(&self.context.text_matrix);
+            self.context.text_matrix = m;
+        }
+        Ok(())
+    }
+
+    fn draw_xobject(
+        &mut self,
+        name: &str,
+        resources: &RenderResources,
+        target: &mut impl RenderTarget,
+        depth: u32,
+    ) -> crate::PdfResult<()> {
+        let Some(dict) = resources.dict else {
+            return Ok(());
+        };
+        let Some(xobject) = resolve_xobject(resources.doc, dict, name) else {
+            return Ok(());
+        };
+        match xobject {
+            XObjectData::Image { format, params, data } => {
+                let decoder = crate::image::ImageDecoder;
+                match decoder.decode(&data, format, &params) {
+                    Ok(image) => target.draw_image(&image, &self.state.ctm),
+                    Err(_) => { /* unsupported image encoding for this phase; skip */ }
+                }
+            }
+            XObjectData::Form {
+                content,
+                matrix,
+                form_resources,
+            } => {
+                if depth >= MAX_XOBJECT_DEPTH {
+                    return Ok(());
+                }
+                let ops = tpt_pdf_intelligence::content_stream::parse_content_stream(&content)?;
+                let saved_state = self.state.clone();
+                self.state.ctm = matrix.then(&self.state.ctm);
+                let nested_resources = RenderResources {
+                    doc: resources.doc,
+                    dict: form_resources.as_ref().or(resources.dict),
+                };
+                self.execute_with_depth(&ops.operators, &nested_resources, target, depth + 1)?;
+                self.state = saved_state;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn resolve_lopdf_object<'a>(doc: &'a lopdf::Document, obj: &'a lopdf::Object) -> &'a lopdf::Object {
+    match obj {
+        lopdf::Object::Reference(id) => doc.get_object(*id).unwrap_or(obj),
+        _ => obj,
+    }
+}
+
+fn resolve_lopdf_dict<'a>(doc: &'a lopdf::Document, obj: &'a lopdf::Object) -> Option<&'a lopdf::Dictionary> {
+    resolve_lopdf_object(doc, obj).as_dict().ok()
+}
+
+fn resolve_font_program(doc: &lopdf::Document, resources_dict: &lopdf::Dictionary, name: &str) -> Option<Vec<u8>> {
+    let font_dict = resolve_lopdf_dict(doc, resources_dict.get(b"Font").ok()?)?;
+    let font_obj = resolve_lopdf_object(doc, font_dict.get(name.as_bytes()).ok()?);
+    let font_obj_dict = font_obj.as_dict().ok()?;
+
+    let descriptor_dict = if let Ok(fd) = font_obj_dict.get(b"FontDescriptor") {
+        resolve_lopdf_dict(doc, fd)
+    } else if let Ok(descendants) = font_obj_dict.get(b"DescendantFonts") {
+        let arr = resolve_lopdf_object(doc, descendants).as_array().ok()?;
+        let first = arr.first()?;
+        let desc_font_dict = resolve_lopdf_dict(doc, first)?;
+        desc_font_dict
+            .get(b"FontDescriptor")
+            .ok()
+            .and_then(|fd| resolve_lopdf_dict(doc, fd))
+    } else {
+        None
+    }?;
+
+    let file2 = descriptor_dict.get(b"FontFile2").ok()?;
+    match resolve_lopdf_object(doc, file2) {
+        lopdf::Object::Stream(stream) => stream
+            .decompressed_content()
+            .ok()
+            .or_else(|| Some(stream.content.clone())),
+        _ => None,
+    }
+}
+
+enum XObjectData {
+    Image {
+        format: crate::image::ImageFormat,
+        params: crate::image::ImageParams,
+        data: Vec<u8>,
+    },
+    Form {
+        content: Vec<u8>,
+        matrix: Matrix,
+        form_resources: Option<lopdf::Dictionary>,
+    },
+}
+
+fn resolve_xobject(doc: &lopdf::Document, resources_dict: &lopdf::Dictionary, name: &str) -> Option<XObjectData> {
+    let xobject_dict = resolve_lopdf_dict(doc, resources_dict.get(b"XObject").ok()?)?;
+    let resolved = resolve_lopdf_object(doc, xobject_dict.get(name.as_bytes()).ok()?);
+    let stream = match resolved {
+        lopdf::Object::Stream(s) => s,
+        _ => return None,
+    };
+    let subtype = stream.dict.get(b"Subtype").ok().and_then(|o| o.as_name().ok())?;
+
+    if subtype == b"Image" {
+        let width = stream.dict.get(b"Width").ok()?.as_i64().ok()? as u32;
+        let height = stream.dict.get(b"Height").ok()?.as_i64().ok()? as u32;
+        let bpc = stream
+            .dict
+            .get(b"BitsPerComponent")
+            .ok()
+            .and_then(|o| o.as_i64().ok())
+            .unwrap_or(8) as u8;
+        let filter_is_dct = matches!(
+            stream.dict.get(b"Filter").ok(),
+            Some(lopdf::Object::Name(n)) if n.as_slice() == b"DCTDecode"
+        );
+        if filter_is_dct {
+            return Some(XObjectData::Image {
+                format: crate::image::ImageFormat::Jpeg,
+                params: crate::image::ImageParams {
+                    width,
+                    height,
+                    bits_per_component: 8,
+                    color_space: ColorSpace::DeviceRGB,
+                },
+                data: stream.content.clone(),
+            });
+        }
+        let cs_name = stream
+            .dict
+            .get(b"ColorSpace")
+            .ok()
+            .and_then(|o| o.as_name().ok())
+            .and_then(|n| std::str::from_utf8(n).ok())
+            .and_then(ColorSpace::from_name)
+            .unwrap_or(ColorSpace::DeviceGray);
+        let content = stream
+            .decompressed_content()
+            .unwrap_or_else(|_| stream.content.clone());
+        return Some(XObjectData::Image {
+            format: crate::image::ImageFormat::Raw,
+            params: crate::image::ImageParams {
+                width,
+                height,
+                bits_per_component: bpc,
+                color_space: cs_name,
+            },
+            data: content,
+        });
+    }
+
+    if subtype == b"Form" {
+        let content = stream
+            .decompressed_content()
+            .unwrap_or_else(|_| stream.content.clone());
+        let matrix = stream
+            .dict
+            .get(b"Matrix")
+            .ok()
+            .and_then(|o| o.as_array().ok())
+            .and_then(|arr| {
+                if arr.len() < 6 {
+                    return None;
+                }
+                let n = |o: &lopdf::Object| -> f64 {
+                    o.as_f32().map(|v| v as f64).or_else(|_| o.as_i64().map(|v| v as f64)).unwrap_or(0.0)
+                };
+                Some(Matrix {
+                    a: n(&arr[0]),
+                    b: n(&arr[1]),
+                    c: n(&arr[2]),
+                    d: n(&arr[3]),
+                    e: n(&arr[4]),
+                    f: n(&arr[5]),
+                })
+            })
+            .unwrap_or(Matrix::IDENTITY);
+        let form_resources = stream
+            .dict
+            .get(b"Resources")
+            .ok()
+            .and_then(|r| resolve_lopdf_dict(doc, r))
+            .cloned();
+        return Some(XObjectData::Form {
+            content,
+            matrix,
+            form_resources,
+        });
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Matrix;
+
+    #[test]
+    fn identity_matrix_leaves_points_unchanged() {
+        let (x, y) = Matrix::IDENTITY.apply(3.0, -4.0);
+        assert_eq!((x, y), (3.0, -4.0));
+    }
+
+    #[test]
+    fn translation_moves_points() {
+        let (x, y) = Matrix::translation(10.0, -5.0).apply(1.0, 1.0);
+        assert_eq!((x, y), (11.0, -4.0));
+    }
+
+    #[test]
+    fn scale_scales_points() {
+        let (x, y) = Matrix::scale(2.0, 3.0).apply(4.0, 5.0);
+        assert_eq!((x, y), (8.0, 15.0));
+    }
+
+    #[test]
+    fn then_composes_in_apply_order() {
+        // Translate first, then scale: (1,1) -> (11,1) -> (22,3).
+        let combined = Matrix::translation(10.0, 0.0).then(&Matrix::scale(2.0, 3.0));
+        let (x, y) = combined.apply(1.0, 1.0);
+        assert_eq!((x, y), (22.0, 3.0));
+
+        // Scale first, then translate: (1,1) -> (2,3) -> (12,3).
+        let combined = Matrix::scale(2.0, 3.0).then(&Matrix::translation(10.0, 0.0));
+        let (x, y) = combined.apply(1.0, 1.0);
+        assert_eq!((x, y), (12.0, 3.0));
+    }
+
+    #[test]
+    fn pdf_content_stream_flip_matches_hand_computed_expectation() {
+        // A typical page-to-device flip: y-axis inverted, origin shifted to top.
+        let flip = Matrix {
+            a: 2.0,
+            b: 0.0,
+            c: 0.0,
+            d: -2.0,
+            e: 0.0,
+            f: 200.0,
+        };
+        assert_eq!(flip.apply(0.0, 0.0), (0.0, 200.0));
+        assert_eq!(flip.apply(0.0, 100.0), (0.0, 0.0));
+        assert_eq!(flip.apply(50.0, 50.0), (100.0, 100.0));
+    }
+}
+
