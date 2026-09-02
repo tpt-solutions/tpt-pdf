@@ -2,19 +2,19 @@
 
 TPT Solutions | Dual-licensed MIT OR Apache-2.0 | Pure-Rust PDF processing stack
 
-Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-generation`, `tpt-pdf-viewer`
+Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-generation`, `tpt-pdf-bindings`, `tpt-pdf-viewer`
 
 ---
 
 ## Phase 0 — Project Setup & Licensing
 
-- [ ] Initialize Cargo workspace with 5 member crates (tpt-pdf-core, tpt-pdf-intelligence, tpt-pdf-render, tpt-pdf-generation, tpt-pdf-viewer)
-- [ ] Add `LICENSE-MIT` and `LICENSE-APACHE` files, copyright TPT Solutions
-- [ ] Set `license = "MIT OR Apache-2.0"` and author/repo metadata in every crate's Cargo.toml
-- [ ] Create `deny.toml` dependency license allowlist (MIT, 0BSD, Zlib, Unicode-DFS-2016 — Apache-2.0-*only* crates excluded; dual-licensed MIT/Apache-2.0 deps are fine since they can be taken under MIT), deny GPL-3.0/AGPL-3.0
-- [ ] Set up CI (cargo build, test, clippy, fmt, `cargo deny check licenses`)
-- [ ] Write root `README.md` (mission, architecture overview, crate summary, licensing)
-- [ ] Establish per-crate test/doc scaffolding conventions
+- [x] Initialize Cargo workspace with 5 member crates (tpt-pdf-core, tpt-pdf-intelligence, tpt-pdf-render, tpt-pdf-generation, tpt-pdf-viewer)
+- [x] Add `LICENSE-MIT` and `LICENSE-APACHE` files, copyright TPT Solutions
+- [x] Set `license = "MIT OR Apache-2.0"` and author/repo metadata in every crate's Cargo.toml
+- [x] Create `deny.toml` dependency license allowlist (MIT, 0BSD, Zlib, Unicode-DFS-2016 — Apache-2.0-*only* crates excluded; dual-licensed MIT/Apache-2.0 deps are fine since they can be taken under MIT), deny GPL-3.0/AGPL-3.0
+- [x] Set up CI (cargo build, test, clippy, fmt, `cargo deny check licenses`)
+- [x] Write root `README.md` (mission, architecture overview, crate summary, licensing)
+- [x] Establish per-crate test/doc scaffolding conventions
 
 ## Phase 1 — Core Foundation (`tpt-pdf-core`) — Months 1-3
 
@@ -93,7 +93,23 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 - [ ] Docs: tpt-pdf-generation API docs
 - [ ] **Milestone:** Can create production-quality PDFs from scratch
 
-## Phase 8 — Print Production — Months 22-24
+## Phase 8 — Language Bindings (`tpt-pdf-bindings`) — Months 22-24
+
+- [ ] C ABI crate (`tpt-pdf-capi`): `extern "C"` wrapper over `tpt-pdf-core`/`-intelligence`/`-render`/`-generation` using opaque handle structs (e.g. `TptPdfDocument*`) for all public types
+- [ ] Error handling across the FFI boundary (error-code return values + `tpt_pdf_last_error_message()`-style accessor; no panics/unwinds across `extern "C"`)
+- [ ] Explicit alloc/free pairs for every handle and buffer returned to C callers (no implicit Rust-side drops across the boundary)
+- [ ] `cbindgen` config + generated `tpt_pdf.h` header, checked for staleness in CI
+- [ ] Build as both `cdylib` and `staticlib`; verify linking from a minimal C smoke-test program
+- [ ] C++ header-only RAII wrapper (`tpt_pdf.hpp`) over the C ABI — idiomatic classes/exceptions instead of raw handles, no separate build/packaging story
+- [ ] Python package wrapping the C ABI via `ctypes`/`cffi` (not PyO3), covering load/save, text/table extraction, render-to-bitmap, and document-building APIs
+- [ ] Node.js package via `napi-rs`, covering the same API surface with native `Buffer`/Promise support
+- [ ] Packaging: prebuilt wheels (Python, via `cibuildwheel`) and prebuilt native modules (Node, via `napi-rs` CLI) per-platform, published to PyPI/npm
+- [ ] Tests: C smoke tests against the header, Python test suite against the wheel, Node test suite against the npm package, round-trip parity checks against the native Rust API
+- [ ] Docs: C/C++ API reference (from header/doc comments), Python and Node API docs/README with install + quickstart
+- [ ] Backlog note (not scheduled): Go (`cgo`) and Java/JVM (JNI/Panama) bindings are viable on-demand later against the same C ABI, deferred for now due to higher build/runtime complexity relative to current demand
+- [ ] **Milestone:** A PDF can be loaded, text/tables extracted, and a new PDF generated from C, C++, Python, and Node.js without touching Rust
+
+## Phase 9 — Print Production — Months 25-27
 
 - [ ] PostScript output target (PostScriptRenderTarget)
 - [ ] High-DPI rendering (HighDpiRenderTarget, 300/600 DPI)
@@ -103,9 +119,9 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 - [ ] Docs: print production guide
 - [ ] **Milestone:** Can send PDFs directly to printers with correct output
 
-## Phase 9 — Viewer Application (`tpt-pdf-viewer`) — Months 25-27
+## Phase 10 — Viewer Application (`tpt-pdf-viewer`) — Months 28-30
 
-### 9.0 Foundational (blocks everything else)
+### 10.0 Foundational (blocks everything else)
 
 - [ ] Fix `wgpu` version pin (currently `"21"`, doesn't resolve) and confirm `cargo check -p tpt-pdf-viewer` builds
 - [ ] Create missing `app.rs`, `interactive.rs`, `form.rs` (declared in `lib.rs`, don't exist on disk) — or consolidate into fewer, better-scoped modules
@@ -113,7 +129,7 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 - [ ] Share one `PdfError`/`PdfResult` type instead of each crate (core/render/intelligence/viewer) redefining its own
 - [ ] Add `tpt-pdf-generation` dependency once save/export features (annotations, redaction, page ops) need it
 
-### 9.1 Minimum viable viewing experience
+### 10.1 Minimum viable viewing experience
 
 - [ ] Open file (CLI arg + native file-open dialog, e.g. `rfd`) and render page 1
 - [ ] Page navigation: next/prev, jump-to-page, page count
@@ -122,7 +138,7 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 - [ ] Window resize handling that re-flows current page
 - [ ] Surface load/render errors to the user (`PdfError::Viewer` exists but nothing displays it)
 
-### 9.2 Navigation & wayfinding
+### 10.2 Navigation & wayfinding
 
 - [ ] Outline/bookmarks panel (read the PDF's own `/Outlines` tree)
 - [ ] Thumbnail sidebar
@@ -130,7 +146,7 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 - [ ] Clickable hyperlinks and internal GoTo links
 - [ ] Back/forward history for link jumps
 
-### 9.3 Interactivity & annotation
+### 10.3 Interactivity & annotation
 
 - [ ] Text selection and copy-to-clipboard (needs glyph-to-text mapping)
 - [ ] Annotations: highlight (multi-color, adjustable multiply-blend opacity so text stays legible), underline, squiggly underline (spell-check style), strikethrough, free-text notes — persisted back into the PDF
@@ -142,9 +158,9 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 - [ ] Visual signatures (drawn/typed/image stamp) — distinct from cryptographic signing
 - [ ] Form filling (`FormFiller`, `FormField` variants) — text/checkbox/radio/dropdown with tab order
 - [ ] Digital signature status indicator (valid/invalid/unsigned)
-- [ ] Print support (feeds into Phase 8)
+- [ ] Print support (feeds into Phase 9)
 
-### 9.4 Performance & rendering architecture
+### 10.4 Performance & rendering architecture
 
 - [ ] Async/background page rendering (never block UI thread)
 - [ ] Page-level render cache with eviction
@@ -152,7 +168,7 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 - [ ] Tiled/incremental rendering at high zoom
 - [ ] Lazy page loading for large documents (memory ceiling strategy)
 
-### 9.5 Accessibility & polish
+### 10.5 Accessibility & polish
 
 - [ ] Full keyboard navigation (arrows, PgUp/Dn, Home/End, Ctrl+F, zoom shortcuts)
 - [ ] Screen-reader / accessibility tree support (ties into Phase 7 PDF/UA)
@@ -161,7 +177,7 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 - [ ] Multi-document (tabs/windows) + recent-files list
 - [ ] Drag-and-drop file opening
 
-### 9.6 Power features
+### 10.6 Power features
 
 - [ ] Table → spreadsheet export (CSV/XLSX) from `TableDetector` output, with grid-overlay preview
 - [ ] Manual measurement (click-to-measure with user-set scale/calibration; persist calibration per-document; imperial/metric)
@@ -182,25 +198,25 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 - [ ] Print/production preflight checks (missing fonts, non-CMYK in print docs, low-res images)
 - [ ] PDF/A / PDF/UA compliance report action (wraps Phase 7 validators)
 
-### 9.7 Collaboration & modern-viewer expectations
+### 10.7 Collaboration & modern-viewer expectations
 
 - [ ] Full undo/redo across all edit operations, plus autosave and crash recovery
 - [ ] Open-password protection UI: set/remove the password required to *open* a file (surfaces `tpt-pdf-core`'s encryption module). No permission-restriction UI (disallow printing/copying/editing) — those PDF permission flags are advisory only and unenforceable once a viewer has decrypted and rendered the page, so building UI around them would be security theater
-- [ ] General document compare: text/visual diff between two arbitrary PDFs with redline-style output (distinct from the CAD-specific revision overlay in 9.6, which overlays drawings rather than diffing text)
+- [ ] General document compare: text/visual diff between two arbitrary PDFs with redline-style output (distinct from the CAD-specific revision overlay in 10.6, which overlays drawings rather than diffing text)
 - [ ] Document-library conveniences: recent files, favorites/tags, folders, search across multiple documents (not just the open one)
 - [ ] "Flatten and export": save a copy with annotations baked into the page content, for sharing a final reviewed version
 - [ ] Send-to-sign workflow: request a signature from someone else, vs. self-signing only
 - [ ] Reflow/immersive single-column reading view, useful for accessibility and small screens
 - No cloud storage integration — stays a local-file tool; explicitly out of scope
 
-### 9.8 Tests & docs
+### 10.8 Tests & docs
 
 - [ ] Decide UI test approach (winit headless testing, screenshot-diffing, or a scripting harness) before building features
 - [ ] Example PDFs / fixtures covering encrypted, malformed, huge, vector-heavy, form-heavy documents
 - [ ] Docs: viewer user guide, kept in sync with shipped (not aspirational) features
 - [ ] **Milestone:** Complete, standalone PDF viewer application
 
-**Suggested sequencing:** 9.0 → 9.1 (gated on `tpt-pdf-render` rasterizing something) → 9.2 → 9.3 → 9.4 → 9.5 → 9.6 (gated on table detection / OCG parsing / vector geometry from lower layers) → 9.7 → 9.8 throughout. Some 9.6/9.7 items are cheap once `tpt-pdf-generation` exists (metadata, watermarking, page reorder, flatten-export); others (OCR/MCP parsing, revision-overlay compare, pattern extraction, document compare) are substantial sub-projects deserving their own planning pass.
+**Suggested sequencing:** 10.0 → 10.1 (gated on `tpt-pdf-render` rasterizing something) → 10.2 → 10.3 → 10.4 → 10.5 → 10.6 (gated on table detection / OCG parsing / vector geometry from lower layers) → 10.7 → 10.8 throughout. Some 10.6/10.7 items are cheap once `tpt-pdf-generation` exists (metadata, watermarking, page reorder, flatten-export); others (OCR/MCP parsing, revision-overlay compare, pattern extraction, document compare) are substantial sub-projects deserving their own planning pass.
 
 ## Ongoing / Release
 

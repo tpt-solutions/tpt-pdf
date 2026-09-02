@@ -19,6 +19,9 @@ pub enum PdfError {
 
     #[error("Generation error: {0}")]
     Generation(String),
+
+    #[error("Viewer error: {0}")]
+    Viewer(String),
 }
 
 pub type PdfResult<T> = Result<T, PdfError>;

@@ -7,10 +7,15 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[[bin]]
+name = "tpt-pdf-viewer"
+path = "src/main.rs"
+
 [dependencies]
 tpt-pdf-core = { path = "../tpt-pdf-core" }
 tpt-pdf-render = { path = "../tpt-pdf-render" }
 tpt-pdf-intelligence = { path = "../tpt-pdf-intelligence" }
+tpt-pdf-generation = { path = "../tpt-pdf-generation" }
 winit = "0.30"
 wgpu = "22"
 thiserror = "1"

@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 tpt-pdf-core = { path = "../tpt-pdf-core" }
+lopdf = "0.33"
 thiserror = "1"
 serde = { version = "1", features = ["derive"] }
 rcgen = "0.13"
@@ -16,5 +17,6 @@ x509-cert = "0.2"
 time = { version = "0.3", features = ["formatting"] }
 
 [dev-dependencies]
+tpt-pdf-intelligence = { path = "../tpt-pdf-intelligence" }
 tempfile = "3"
 criterion = { version = "0.5", features = ["html_reports"] }

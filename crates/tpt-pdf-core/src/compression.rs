@@ -1,3 +1,153 @@
-pub fn decode_stream(_stream: &crate::Stream) -> crate::PdfResult<Vec<u8>> {
-    todo!("Implement stream decoding pipeline")
+use crate::PdfResult;
+use flate2::bufread::ZlibDecoder;
+use std::io::Read;
+
+pub fn decode_stream(stream: &crate::Stream) -> crate::PdfResult<Vec<u8>> {
+    let mut data = stream.data.clone();
+    for filter in &stream.filters {
+        data = match filter {
+            crate::Filter::FlateDecode => {
+                let mut decoder = ZlibDecoder::new(&data[..]);
+                let mut out = Vec::new();
+                decoder
+                    .read_to_end(&mut out)
+                    .map_err(|e| crate::PdfError::Parse(format!("FlateDecode error: {}", e)))?;
+                out
+            }
+            crate::Filter::LzwDecode => {
+                return Err(crate::PdfError::Unsupported(
+                    "LzwDecode not yet implemented".into(),
+                ));
+            }
+            crate::Filter::Ascii85Decode => {
+                let decoded = decode_ascii85(&data)
+                    .map_err(|e| crate::PdfError::Parse(format!("Ascii85Decode error: {}", e)))?;
+                decoded
+            }
+            crate::Filter::AsciiHexDecode => {
+                let decoded = decode_ascii_hex(&data)
+                    .map_err(|e| crate::PdfError::Parse(format!("AsciiHexDecode error: {}", e)))?;
+                decoded
+            }
+            crate::Filter::Jbig2Decode => {
+                return Err(crate::PdfError::Unsupported(
+                    "Jbig2Decode not yet implemented".into(),
+                ));
+            }
+            crate::Filter::JpxDecode => {
+                return Err(crate::PdfError::Unsupported(
+                    "JpxDecode not yet implemented".into(),
+                ));
+            }
+            crate::Filter::Crypt => {
+                return Err(crate::PdfError::Unsupported(
+                    "Crypt not yet implemented".into(),
+                ));
+            }
+        };
+    }
+    Ok(data)
+}
+
+fn decode_ascii85(data: &[u8]) -> PdfResult<Vec<u8>> {
+    let input = String::from_utf8(data.to_vec())
+        .map_err(|e| crate::PdfError::Parse(format!("Invalid ASCII85 string: {}", e)))?;
+    let input = input.trim();
+    if input.is_empty() || input == "<~" || input == "~>" {
+        return Ok(Vec::new());
+    }
+    let trimmed = input.trim_start_matches("<~").trim_end_matches("~>");
+    let mut out = Vec::new();
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if chars[i] == 'z' {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            i += 1;
+            continue;
+        }
+        if chars[i] == '~' {
+            break;
+        }
+        let mut count = 0;
+        let mut value: u32 = 0;
+        while count < 5
+            && i < chars.len()
+            && !chars[i].is_whitespace()
+            && chars[i] != '~'
+            && chars[i] != 'z'
+        {
+            let val = match chars[i] {
+                '!'..='u' => chars[i] as u32 - 33,
+                _ => {
+                    return Err(crate::PdfError::Parse(format!(
+                        "Invalid ASCII85 character: {}",
+                        chars[i]
+                    )))
+                }
+            };
+            value = value * 85 + val;
+            count += 1;
+            i += 1;
+        }
+        if count == 5 {
+            out.extend_from_slice(&[
+                ((value >> 24) & 0xFF) as u8,
+                ((value >> 16) & 0xFF) as u8,
+                ((value >> 8) & 0xFF) as u8,
+                (value & 0xFF) as u8,
+            ]);
+        } else if count > 1 {
+            for _ in 0..(5 - count) {
+                value = value * 85 + 84;
+            }
+            let bytes = [
+                ((value >> 24) & 0xFF) as u8,
+                ((value >> 16) & 0xFF) as u8,
+                ((value >> 8) & 0xFF) as u8,
+                (value & 0xFF) as u8,
+            ];
+            out.extend_from_slice(&bytes[..count - 1]);
+        }
+    }
+    Ok(out)
+}
+
+fn decode_ascii_hex(data: &[u8]) -> PdfResult<Vec<u8>> {
+    let s = String::from_utf8(data.to_vec())
+        .map_err(|e| crate::PdfError::Parse(format!("Invalid hex string: {}", e)))?;
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(Vec::new());
+    }
+    let trimmed = s.trim_start_matches('<').trim_end_matches('>');
+    let mut out = Vec::new();
+    let mut buf = 0u8;
+    let mut buf_len = 0;
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        let val = ch
+            .to_digit(16)
+            .ok_or_else(|| crate::PdfError::Parse(format!("Invalid hex digit: {}", ch)))?
+            as u8;
+        if buf_len == 0 {
+            buf = val << 4;
+            buf_len = 1;
+        } else {
+            buf |= val;
+            out.push(buf);
+            buf = 0;
+            buf_len = 0;
+        }
+    }
+    if buf_len == 1 {
+        out.push(buf);
+    }
+    Ok(out)
 }
