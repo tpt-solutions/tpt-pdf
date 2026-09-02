@@ -87,6 +87,7 @@ pub enum Token {
     String(Vec<u8>),
     Name(String),
     Operator(String),
+    Array(Vec<Token>),
 }
 
 fn tokenize(text: &str) -> crate::PdfResult<Vec<Token>> {
@@ -107,44 +108,14 @@ fn tokenize(text: &str) -> crate::PdfResult<Vec<Token>> {
                 }
             }
             '(' => {
-                chars.next();
-                let mut s = Vec::new();
-                let mut depth = 1;
-                while depth > 0 {
-                    match chars.next() {
-                        Some('(') => {
-                            s.push(b'(');
-                            depth += 1;
-                        }
-                        Some(')') => {
-                            depth -= 1;
-                            if depth > 0 {
-                                s.push(b')');
-                            }
-                        }
-                        Some('\\') => match chars.next() {
-                            Some('n') => s.push(b'\n'),
-                            Some('r') => s.push(b'\r'),
-                            Some('t') => s.push(b'\t'),
-                            Some('b') => s.push(0x08),
-                            Some('f') => s.push(0x0C),
-                            Some('\\') => s.push(b'\\'),
-                            Some('(') => s.push(b'('),
-                            Some(')') => s.push(b')'),
-                            Some('\n') => {}
-                            Some('\r') => {}
-                            Some(c) => s.push(c as u8),
-                            None => break,
-                        },
-                        Some(c) => s.push(c as u8),
-                        None => break,
-                    }
-                }
+                let s = read_literal_string(&mut chars)?;
                 tokens.push(Token::String(s));
             }
             '<' => {
-                chars.next();
-                if chars.peek() == Some(&'<') {
+                let mut probe = chars.clone();
+                probe.next();
+                if probe.peek() == Some(&'<') {
+                    chars.next();
                     chars.next();
                     let mut dict_text = String::new();
                     let mut depth = 1;
@@ -165,6 +136,7 @@ fn tokenize(text: &str) -> crate::PdfResult<Vec<Token>> {
                     }
                     tokens.push(Token::Name(format!("<<{}", dict_text)));
                 } else {
+                    chars.next();
                     let mut hex = String::new();
                     while let Some(&c) = chars.peek() {
                         if c == '>' {
@@ -182,30 +154,8 @@ fn tokenize(text: &str) -> crate::PdfResult<Vec<Token>> {
             }
             '[' => {
                 chars.next();
-                let mut arr = Vec::new();
-                let mut depth = 1;
-                while depth > 0 {
-                    match chars.peek() {
-                        Some(&']') => {
-                            chars.next();
-                            depth -= 1;
-                        }
-                        Some(&'[') => {
-                            chars.next();
-                            depth += 1;
-                            arr.push(Token::Operator("[".to_string()));
-                        }
-                        Some(c) if c.is_whitespace() => {
-                            chars.next();
-                        }
-                        _ => {
-                            let token = read_token(&mut chars)?;
-                            arr.push(token);
-                        }
-                    }
-                }
-                tokens.extend(arr);
-                tokens.push(Token::Operator("]".to_string()));
+                let arr = read_array(&mut chars)?;
+                tokens.push(Token::Array(arr));
             }
             ']' => {
                 chars.next();
@@ -254,6 +204,137 @@ fn read_token(chars: &mut std::iter::Peekable<std::str::Chars>) -> crate::PdfRes
     }
 }
 
+fn read_array(chars: &mut std::iter::Peekable<std::str::Chars>) -> crate::PdfResult<Vec<Token>> {
+    let mut arr = Vec::new();
+    let mut depth = 1;
+    while depth > 0 {
+        match chars.peek().copied() {
+            Some(']') => {
+                chars.next();
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            Some('[') => {
+                chars.next();
+                let inner = read_array(chars)?;
+                arr.push(Token::Array(inner));
+            }
+            Some(c) if c.is_whitespace() => {
+                chars.next();
+            }
+            Some('(') => {
+                let s = read_literal_string(chars)?;
+                arr.push(Token::String(s));
+            }
+            Some('<') => {
+                let next = chars.clone();
+                let mut probe = next;
+                probe.next();
+                if probe.peek() == Some(&'<') {
+                    let mut dict_text = String::new();
+                    let mut d = 1;
+                    chars.next();
+                    chars.next();
+                    while let Some(&c) = chars.peek() {
+                        if c == '<' && d == 1 {
+                            d += 1;
+                            chars.next();
+                        } else if c == '>' && d == 2 {
+                            chars.next();
+                            if chars.peek() == Some(&'>') {
+                                chars.next();
+                                break;
+                            }
+                        } else {
+                            dict_text.push(c);
+                            chars.next();
+                        }
+                    }
+                    arr.push(Token::Name(format!("<<{}", dict_text)));
+                } else {
+                    chars.next();
+                    let mut hex = String::new();
+                    while let Some(&c) = chars.peek() {
+                        if c == '>' {
+                            chars.next();
+                            break;
+                        }
+                        if !c.is_whitespace() {
+                            hex.push(c);
+                        }
+                        chars.next();
+                    }
+                    let decoded = decode_hex(&hex)?;
+                    arr.push(Token::String(decoded));
+                }
+            }
+            Some('/') => {
+                chars.next();
+                let mut name = String::new();
+                while let Some(&c) = chars.peek() {
+                    if c.is_whitespace() || is_delimiter(c) {
+                        break;
+                    }
+                    name.push(c);
+                    chars.next();
+                }
+                arr.push(Token::Name(name));
+            }
+            Some(c) if is_delimiter(c) => {
+                chars.next();
+                arr.push(Token::Operator(c.to_string()));
+            }
+            Some(_) => {
+                let token = read_token(chars)?;
+                arr.push(token);
+            }
+            None => break,
+        }
+    }
+    Ok(arr)
+}
+
+fn read_literal_string(
+    chars: &mut std::iter::Peekable<std::str::Chars>,
+) -> crate::PdfResult<Vec<u8>> {
+    chars.next();
+    let mut s = Vec::new();
+    let mut depth = 1;
+    while depth > 0 {
+        match chars.next() {
+            Some('(') => {
+                s.push(b'(');
+                depth += 1;
+            }
+            Some(')') => {
+                depth -= 1;
+                if depth > 0 {
+                    s.push(b')');
+                }
+            }
+            Some('\\') => match chars.next() {
+                Some('n') => s.push(b'\n'),
+                Some('r') => s.push(b'\r'),
+                Some('t') => s.push(b'\t'),
+                Some('b') => s.push(0x08),
+                Some('f') => s.push(0x0C),
+                Some('\\') => s.push(b'\\'),
+                Some('(') => s.push(b'('),
+                Some(')') => s.push(b')'),
+                Some('\n') => {}
+                Some('\r') => {}
+                Some(c) => s.push(c as u8),
+                None => break,
+            },
+            Some(c) => s.push(c as u8),
+            None => break,
+        }
+    }
+    Ok(s)
+}
+
 fn decode_hex(hex: &str) -> crate::PdfResult<Vec<u8>> {
     let hex = hex.trim();
     if hex.is_empty() {
@@ -282,6 +363,42 @@ fn hex_digit_value(c: char) -> u8 {
 
 fn is_delimiter(c: char) -> bool {
     matches!(c, '(' | ')' | '<' | '>' | '[' | ']' | '{' | '}' | '/' | '%')
+}
+
+fn parse_tj_array(arr: &[Token]) -> Vec<TextElement> {
+    let mut flat: Vec<Token> = Vec::new();
+    flatten_array(arr, &mut flat);
+
+    let mut out: Vec<TextElement> = Vec::new();
+    let mut pending_adjust: Option<f64> = None;
+    for tok in flat {
+        match tok {
+            Token::String(data) => {
+                out.push(TextElement {
+                    text: data,
+                    adjustment: pending_adjust.take().unwrap_or(0.0),
+                });
+            }
+            Token::Number(n) => {
+                if let Some(last) = out.last_mut() {
+                    last.adjustment = n;
+                } else {
+                    pending_adjust = Some(n);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn flatten_array(arr: &[Token], out: &mut Vec<Token>) {
+    for tok in arr {
+        match tok {
+            Token::Array(inner) => flatten_array(inner, out),
+            other => out.push(other.clone()),
+        }
+    }
 }
 
 fn parse_tokens(tokens: Vec<Token>) -> crate::PdfResult<Vec<PdfOperator>> {
@@ -334,11 +451,9 @@ fn parse_tokens(tokens: Vec<Token>) -> crate::PdfResult<Vec<PdfOperator>> {
                         }
                     }
                     "TJ" => {
-                        if let Some(String(data)) = stack.pop() {
-                            ops.push(PdfOperator::ShowTextWithPositioning(vec![TextElement {
-                                text: data,
-                                adjustment: 0.0,
-                            }]));
+                        if let Some(Token::Array(arr)) = stack.pop() {
+                            let elements = parse_tj_array(&arr);
+                            ops.push(PdfOperator::ShowTextWithPositioning(elements));
                         }
                     }
                     "Tc" => {

@@ -16,7 +16,12 @@ impl PageRenderer {
         PageRenderer
     }
 
-    pub fn render_to_bitmap(&self, doc: &PdfDocument, page: &Page, dpi: f64) -> crate::PdfResult<Bitmap> {
+    pub fn render_to_bitmap(
+        &self,
+        doc: &PdfDocument,
+        page: &Page,
+        dpi: f64,
+    ) -> crate::PdfResult<Bitmap> {
         let inner = doc
             .inner
             .as_ref()
@@ -96,7 +101,12 @@ impl PageRenderer {
                 let mut buf = Vec::new();
                 let encoder = image::codecs::jpeg::JpegEncoder::new(&mut buf);
                 encoder
-                    .write_image(rgb.as_raw(), bitmap.width, bitmap.height, image::ColorType::Rgb8)
+                    .write_image(
+                        rgb.as_raw(),
+                        bitmap.width,
+                        bitmap.height,
+                        image::ColorType::Rgb8,
+                    )
                     .map_err(|e| crate::PdfError::Render(format!("JPEG encode failed: {e}")))?;
                 Ok(buf)
             }

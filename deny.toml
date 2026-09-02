@@ -1,13 +1,23 @@
 [licenses]
-allow = ["MIT", "0BSD", "Zlib", "Unicode-DFS-2016"]
-deny = ["GPL-3.0", "AGPL-3.0"]
+version = 1
+allow = [
+    "MIT",
+    "0BSD",
+    "Zlib",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "CC0-1.0",
+    "Unicode-3.0",
+]
 confidence-threshold = 0.8
 
 [licenses.private]
 ignore = false
 
 [bans]
-multiple_versions = true
+multiple-versions = "warn"
 
 [sources]
 unknown-registry = "deny"

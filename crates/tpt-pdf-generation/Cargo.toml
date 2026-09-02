@@ -9,14 +9,21 @@ repository.workspace = true
 
 [dependencies]
 tpt-pdf-core = { path = "../tpt-pdf-core" }
+tpt-pdf-intelligence = { path = "../tpt-pdf-intelligence" }
 lopdf = "0.33"
 thiserror = "1"
 serde = { version = "1", features = ["derive"] }
 rcgen = "0.13"
 x509-cert = "0.2"
 time = { version = "0.3", features = ["formatting"] }
+miniz_oxide = "0.8"
+sha2 = "0.10"
+ttf-parser = "0.25"
+ecdsa = { version = "0.16", features = ["std"] }
+p256 = { version = "0.13", features = ["ecdsa"] }
+signature = "2"
+pkcs8 = { version = "0.10", features = ["std"] }
 
 [dev-dependencies]
-tpt-pdf-intelligence = { path = "../tpt-pdf-intelligence" }
 tempfile = "3"
 criterion = { version = "0.5", features = ["html_reports"] }

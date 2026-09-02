@@ -95,21 +95,60 @@ impl TableDetector {
             return Vec::new();
         }
 
-        let mut tables = Vec::new();
-        let mut table_rows: Vec<Vec<TableCell>> = Vec::new();
-
+        let mut row_data: Vec<(f64, Vec<TableCell>)> = Vec::new();
         for row in rows {
             let cells = self.assign_cells_to_columns(&row, &column_boundaries);
             if cells.is_empty() {
                 continue;
             }
-            table_rows.push(cells);
+            let y = row
+                .iter()
+                .map(|b| b.bbox.y1)
+                .reduce(f64::min)
+                .unwrap_or(0.0);
+            row_data.push((y, cells));
         }
 
-        if table_rows.len() < 2 {
+        if row_data.len() < 2 {
             return Vec::new();
         }
 
+        let gaps: Vec<f64> = row_data.windows(2).map(|w| w[1].0 - w[0].0).collect();
+
+        let median_gap = {
+            let mut gaps = gaps.clone();
+            gaps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            if gaps.len().is_multiple_of(2) {
+                (gaps[gaps.len() / 2 - 1] + gaps[gaps.len() / 2]) / 2.0
+            } else {
+                gaps[gaps.len() / 2]
+            }
+        };
+
+        let split_threshold = (median_gap * 3.0).max(self.min_row_gap * 4.0);
+
+        let mut tables = Vec::new();
+        let mut current_rows: Vec<Vec<TableCell>> = Vec::new();
+
+        for (i, (_, cells)) in row_data.iter().enumerate() {
+            if i > 0 {
+                let gap = row_data[i].0 - row_data[i - 1].0;
+                if gap > split_threshold && current_rows.len() >= 2 {
+                    tables.push(self.finalize_table(current_rows));
+                    current_rows = Vec::new();
+                }
+            }
+            current_rows.push(cells.clone());
+        }
+
+        if current_rows.len() >= 2 {
+            tables.push(self.finalize_table(current_rows));
+        }
+
+        tables
+    }
+
+    fn finalize_table(&self, table_rows: Vec<Vec<TableCell>>) -> Table {
         let y1 = table_rows
             .iter()
             .flat_map(|r| r.iter().map(|c| c.bbox.y1))
@@ -136,12 +175,11 @@ impl TableDetector {
             .map(|r| r.iter().any(|c| c.is_bold))
             .unwrap_or(false);
 
-        tables.push(Table {
+        Table {
             bbox: Rect { x1, y1, x2, y2 },
             rows: table_rows,
             has_header,
-        });
-        tables
+        }
     }
 
     fn compute_column_boundaries(&self, rows: &[Vec<TextBlock>]) -> Vec<f64> {
@@ -163,7 +201,6 @@ impl TableDetector {
         }
 
         let mut cells = Vec::new();
-        let mut block_idx = 0;
         for i in 0..boundaries.len() - 1 {
             let col_x1 = boundaries[i];
             let col_x2 = boundaries[i + 1];
@@ -181,14 +218,12 @@ impl TableDetector {
             let span = 1;
             let mut consumed = false;
 
-            while block_idx < row.len() {
-                let block = &row[block_idx];
+            for block in row {
                 if block.bbox.x2 <= col_x1 + self.alignment_tolerance {
-                    block_idx += 1;
                     continue;
                 }
                 if block.bbox.x1 >= col_x2 - self.alignment_tolerance {
-                    break;
+                    continue;
                 }
                 if !merged_text.is_empty() {
                     merged_text.push(' ');
@@ -200,18 +235,13 @@ impl TableDetector {
                 merged_bbox.y2 = merged_bbox.y2.max(block.bbox.y2);
                 has_bold = has_bold || block.is_bold;
                 has_italic = has_italic || block.is_italic;
-                font = if font.is_empty() {
-                    block.font.clone()
-                } else {
-                    font
-                };
-                font_size = if font_size == 12.0 {
-                    block.font_size
-                } else {
-                    font_size
-                };
+                if font.is_empty() {
+                    font = block.font.clone();
+                }
+                if font_size == 12.0 {
+                    font_size = block.font_size;
+                }
                 consumed = true;
-                block_idx += 1;
             }
 
             if consumed && !merged_text.trim().is_empty() {

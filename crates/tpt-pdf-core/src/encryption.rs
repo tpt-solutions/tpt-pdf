@@ -25,9 +25,9 @@ impl Encryption {
             5 => EncryptionVersion::V5,
             _ => EncryptionVersion::V2,
         };
-        let padded = pad_password(password);
-        let user_password = padded.clone();
-        let owner_password = compute_owner_password(&padded);
+        let padded_user = pad_password(password);
+        let owner_password = compute_owner_password(&padded_user);
+        let user_password = padded_user;
         Self {
             version,
             revision,
@@ -90,7 +90,7 @@ pub fn decrypt_document(doc: &mut crate::PdfDocument, password: &str) -> crate::
         .and_then(|o| o.as_str().ok())
         .map(|s| s.to_vec())
         .unwrap_or_default();
-    let _user_value = dict
+    let user_value = dict
         .get(b"U")
         .ok()
         .and_then(|u| u.as_str().ok())
@@ -113,6 +113,11 @@ pub fn decrypt_document(doc: &mut crate::PdfDocument, password: &str) -> crate::
         .and_then(|id| id.as_str().ok())
         .map(|s| s.to_vec())
         .unwrap_or_default();
+    let encrypt_metadata = dict
+        .get(b"EncryptMetadata")
+        .ok()
+        .and_then(|m| m.as_bool().ok())
+        .unwrap_or(true);
     let key = compute_encryption_key(
         password,
         &owner_value,
@@ -120,7 +125,14 @@ pub fn decrypt_document(doc: &mut crate::PdfDocument, password: &str) -> crate::
         &file_id,
         revision,
         key_length,
+        encrypt_metadata,
     )?;
+    let expected_u = compute_user_password_value(&key, revision);
+    if expected_u[..expected_u.len().min(user_value.len())]
+        != user_value[..expected_u.len().min(user_value.len())]
+    {
+        return Err(crate::PdfError::Encryption("Invalid password".into()));
+    }
     decrypt_document_inner(doc, &key, revision, _v)
 }
 
@@ -139,8 +151,67 @@ pub fn encrypt_document(
         &encryption.document_id,
         revision,
         key_length,
+        encryption.encrypt_metadata,
     )?;
-    encrypt_document_inner(doc, &key, revision)
+    encrypt_document_inner(doc, &key, revision)?;
+    write_encrypt_metadata(doc, &encryption, &key)
+}
+
+fn write_encrypt_metadata(
+    doc: &mut crate::PdfDocument,
+    encryption: &Encryption,
+    file_key: &[u8],
+) -> crate::PdfResult<()> {
+    let inner = doc
+        .inner
+        .as_mut()
+        .ok_or_else(|| crate::PdfError::Parse("No inner document".into()))?;
+
+    let u_value = compute_user_password_value(file_key, encryption.revision);
+    let mut encrypt_dict = lopdf::Dictionary::new();
+    encrypt_dict.set("Filter", lopdf::Object::Name(b"Standard".to_vec()));
+    encrypt_dict.set("V", lopdf::Object::Integer(1));
+    encrypt_dict.set("R", lopdf::Object::Integer(encryption.revision as i64));
+    encrypt_dict.set(
+        "Length",
+        lopdf::Object::Integer(encryption.key_length as i64),
+    );
+    encrypt_dict.set("P", lopdf::Object::Integer(encryption.permissions as i64));
+    encrypt_dict.set(
+        "O",
+        lopdf::Object::String(
+            encryption.owner_password.clone(),
+            lopdf::StringFormat::Literal,
+        ),
+    );
+    encrypt_dict.set(
+        "U",
+        lopdf::Object::String(u_value, lopdf::StringFormat::Literal),
+    );
+    encrypt_dict.set(
+        "EncryptMetadata",
+        lopdf::Object::Boolean(encryption.encrypt_metadata),
+    );
+
+    let encrypt_id = inner.add_object(lopdf::Object::Dictionary(encrypt_dict));
+    inner
+        .trailer
+        .set("Encrypt", lopdf::Object::Reference(encrypt_id));
+
+    let mut id_array = lopdf::Object::Array(Vec::new());
+    if let lopdf::Object::Array(arr) = &mut id_array {
+        arr.push(lopdf::Object::String(
+            encryption.document_id.clone(),
+            lopdf::StringFormat::Literal,
+        ));
+        arr.push(lopdf::Object::String(
+            encryption.document_id.clone(),
+            lopdf::StringFormat::Literal,
+        ));
+    }
+    inner.trailer.set("ID", id_array);
+
+    Ok(())
 }
 
 fn compute_encryption_key(
@@ -150,6 +221,7 @@ fn compute_encryption_key(
     file_id: &[u8],
     revision: u16,
     key_length: u16,
+    encrypt_metadata: bool,
 ) -> crate::PdfResult<Vec<u8>> {
     let mut padded = pad_password(password);
     if padded.len() > 32 {
@@ -166,11 +238,17 @@ fn compute_encryption_key(
         data.push(0x48);
         data.extend_from_slice(&[0xFF; 4]);
     }
+    if revision >= 4 {
+        data.extend_from_slice(b"sAlT");
+        data.push(if encrypt_metadata { 0xFF } else { 0x73 });
+        data.extend_from_slice(&[0xFF; 4]);
+    }
     let hash = md5_hash(&data);
     let key_len = (key_length / 8) as usize;
     let mut key = hash[..key_len.min(16)].to_vec();
+    let iterations = if revision >= 4 { 100 } else { 50 };
     if revision >= 3 {
-        for _ in 0..50 {
+        for _ in 0..iterations {
             let key_slice = key[..key_len.min(16)].to_vec();
             key = rc4_encrypt(&key_slice, &key);
         }
@@ -201,6 +279,26 @@ fn compute_owner_password(user_password: &[u8]) -> Vec<u8> {
     encrypted
 }
 
+pub fn compute_user_password_value(file_key: &[u8], revision: u16) -> Vec<u8> {
+    let padding = [0x28u8; 32];
+    let mut key = file_key.to_vec();
+    if key.len() > 16 {
+        key.truncate(16);
+    }
+    let mut value = rc4_encrypt(&key, &padding);
+    if revision >= 3 {
+        for i in 1..=19 {
+            let mut new_key = key.clone();
+            for byte in new_key.iter_mut() {
+                *byte ^= i as u8;
+            }
+            value = rc4_encrypt(&new_key, &value);
+        }
+    }
+    value.resize(32, 0);
+    value
+}
+
 fn md5_hash(data: &[u8]) -> [u8; 16] {
     use md5::{Digest, Md5};
     let mut hasher = Md5::new();
@@ -210,7 +308,8 @@ fn md5_hash(data: &[u8]) -> [u8; 16] {
     result
 }
 
-fn rc4_encrypt(key: &[u8], data: &[u8]) -> Vec<u8> {
+#[allow(clippy::needless_range_loop)]
+pub fn rc4_encrypt(key: &[u8], data: &[u8]) -> Vec<u8> {
     let mut s: [u8; 256] = [0; 256];
     for i in 0..256 {
         s[i] = i as u8;
@@ -328,66 +427,150 @@ fn encrypt_object_rc4(obj: &mut lopdf::Object, key: &[u8]) {
     }
 }
 
-fn decrypt_strings_aes(doc: &mut crate::PdfDocument, _key: &[u8]) -> crate::PdfResult<()> {
+use aes::cipher::generic_array::GenericArray;
+use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
+use aes::Aes128;
+
+fn pkcs7_pad(data: &[u8], block_size: usize) -> Vec<u8> {
+    let pad_len = block_size - (data.len() % block_size);
+    let mut padded = data.to_vec();
+    padded.extend(std::iter::repeat_n(pad_len as u8, pad_len));
+    padded
+}
+
+fn pkcs7_unpad(data: &[u8]) -> crate::PdfResult<Vec<u8>> {
+    if data.is_empty() {
+        return Err(crate::PdfError::Parse("Empty AES data".into()));
+    }
+    let pad_len = *data.last().unwrap() as usize;
+    if pad_len == 0 || pad_len > 16 || data.len() < pad_len {
+        return Err(crate::PdfError::Parse("Invalid AES padding".into()));
+    }
+    if data[data.len() - pad_len..]
+        .iter()
+        .any(|&b| b != pad_len as u8)
+    {
+        return Err(crate::PdfError::Parse("Invalid AES padding".into()));
+    }
+    Ok(data[..data.len() - pad_len].to_vec())
+}
+
+pub fn aes128_cbc_encrypt(key: &[u8], data: &[u8]) -> crate::PdfResult<Vec<u8>> {
+    if key.len() != 16 {
+        return Err(crate::PdfError::Encryption(
+            "AES-128 key must be 16 bytes".into(),
+        ));
+    }
+    let cipher = Aes128::new_from_slice(key)
+        .map_err(|e| crate::PdfError::Encryption(format!("AES-128 init failed: {}", e)))?;
+    let block_size = 16usize;
+    let padded = pkcs7_pad(data, block_size);
+    let mut result = Vec::with_capacity(padded.len());
+    let mut prev = [0u8; 16];
+    for chunk in padded.chunks(block_size) {
+        let mut block = GenericArray::from([0u8; 16]);
+        block[..chunk.len()].copy_from_slice(chunk);
+        for i in 0..16 {
+            block[i] ^= prev[i];
+        }
+        cipher.encrypt_block(&mut block);
+        result.extend_from_slice(&block);
+        prev.copy_from_slice(&block);
+    }
+    Ok(result)
+}
+
+pub fn aes128_cbc_decrypt(key: &[u8], data: &[u8]) -> crate::PdfResult<Vec<u8>> {
+    if key.len() != 16 {
+        return Err(crate::PdfError::Encryption(
+            "AES-128 key must be 16 bytes".into(),
+        ));
+    }
+    if !data.len().is_multiple_of(16) {
+        return Err(crate::PdfError::Parse(
+            "AES data length not multiple of 16".into(),
+        ));
+    }
+    let cipher = Aes128::new_from_slice(key)
+        .map_err(|e| crate::PdfError::Encryption(format!("AES-128 init failed: {}", e)))?;
+    let mut result = Vec::with_capacity(data.len());
+    let mut prev = [0u8; 16];
+    for chunk in data.chunks(16) {
+        let mut block = *GenericArray::from_slice(chunk);
+        cipher.decrypt_block(&mut block);
+        for i in 0..16 {
+            block[i] ^= prev[i];
+        }
+        result.extend_from_slice(&block);
+        prev.copy_from_slice(chunk);
+    }
+    pkcs7_unpad(&result)
+}
+
+fn decrypt_strings_aes(doc: &mut crate::PdfDocument, key: &[u8]) -> crate::PdfResult<()> {
     let inner = match doc.inner.as_mut() {
         Some(d) => d,
         None => return Ok(()),
     };
     for obj in inner.objects.values_mut() {
-        decrypt_object_aes(obj, _key);
+        decrypt_object_aes(obj, key);
     }
     Ok(())
 }
 
-fn encrypt_strings_aes(doc: &mut crate::PdfDocument, _key: &[u8]) -> crate::PdfResult<()> {
+fn encrypt_strings_aes(doc: &mut crate::PdfDocument, key: &[u8]) -> crate::PdfResult<()> {
     let inner = match doc.inner.as_mut() {
         Some(d) => d,
         None => return Ok(()),
     };
     for obj in inner.objects.values_mut() {
-        encrypt_object_aes(obj, _key);
+        encrypt_object_aes(obj, key);
     }
     Ok(())
 }
 
-fn decrypt_object_aes(obj: &mut lopdf::Object, _key: &[u8]) {
+fn decrypt_object_aes(obj: &mut lopdf::Object, key: &[u8]) {
     match obj {
         lopdf::Object::String(ref mut data, _) => {
-            let _decrypted = data.clone();
+            let decrypted = aes128_cbc_decrypt(key, data).unwrap_or_default();
+            *data = decrypted;
         }
         lopdf::Object::Stream(ref mut stream) => {
-            let _decrypted = stream.content.clone();
+            let decrypted = aes128_cbc_decrypt(key, &stream.content).unwrap_or_default();
+            stream.content = decrypted;
         }
         lopdf::Object::Array(arr) => {
             for item in arr.iter_mut() {
-                decrypt_object_aes(item, _key);
+                decrypt_object_aes(item, key);
             }
         }
         lopdf::Object::Dictionary(dict) => {
             for (_k, v) in dict.iter_mut() {
-                decrypt_object_aes(v, _key);
+                decrypt_object_aes(v, key);
             }
         }
         _ => {}
     }
 }
 
-fn encrypt_object_aes(obj: &mut lopdf::Object, _key: &[u8]) {
+fn encrypt_object_aes(obj: &mut lopdf::Object, key: &[u8]) {
     match obj {
         lopdf::Object::String(ref mut data, _) => {
-            let _encrypted = data.clone();
+            let encrypted = aes128_cbc_encrypt(key, data).unwrap_or_default();
+            *data = encrypted;
         }
         lopdf::Object::Stream(ref mut stream) => {
-            let _encrypted = stream.content.clone();
+            let encrypted = aes128_cbc_encrypt(key, &stream.content).unwrap_or_default();
+            stream.content = encrypted;
         }
         lopdf::Object::Array(arr) => {
             for item in arr.iter_mut() {
-                encrypt_object_aes(item, _key);
+                encrypt_object_aes(item, key);
             }
         }
         lopdf::Object::Dictionary(dict) => {
             for (_k, v) in dict.iter_mut() {
-                encrypt_object_aes(v, _key);
+                encrypt_object_aes(v, key);
             }
         }
         _ => {}

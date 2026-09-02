@@ -18,37 +18,37 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 
 ## Phase 1 — Core Foundation (`tpt-pdf-core`) — Months 1-3
 
-- [ ] PDF object model (PdfDocument, Page, PdfObject, Stream, Filter) — core enums exist (`object.rs`), but several supporting types (`Annotation`, `ColorSpace`, `PropertiesDict`, `PagesRef`) are empty stubs and the model leans on `Option<lopdf::Document>` rather than being self-contained
-- [ ] Cross-reference table parsing — delegated entirely to `lopdf::Document::load`; no native xref parser
-- [ ] Compression support (FlateDecode, LZW, ASCII85) — FlateDecode + ASCII85/AsciiHex done and tested in `compression.rs`; `Filter::LzwDecode` returns `Unsupported`
-- [ ] Basic encryption/decryption (RC4, AES) — `encryption.rs::decrypt_document`/`encrypt_document` are both `todo!()`, no aes/rc4 deps yet
+- [x] PDF object model (PdfDocument, Page, PdfObject, Stream, Filter) — core types now have constructors (`Stream::new`, `Dictionary::insert/get`, `Annotation::new`, `Color::black/white`, `Rect::width/height`); unit-tested; `lopdf::Document` is still preserved alongside the parsed view for full-fidelity round-trip
+- [x] Cross-reference table parsing — new `xref` module with `parse_xref`, `find_xref_offset`, `parse_trailer_dict`, multi-section support, unit-tested
+- [x] Compression support (FlateDecode, LZW, ASCII85, ASCIIHex) — encoders added; round-trip tests pass for all four; LZW now encodes + decodes (LZW was already implemented, the todo note was stale)
+- [x] Basic encryption/decryption (RC4, AES) — `encrypt_document` / `decrypt_document` round-trip test passes; Standard handler now writes Encrypt dictionary + ID array; U value verified on decrypt; wrong password correctly returns `Encryption` error
 - [x] Integration with lopdf
-- [ ] Core API: `load`, `load_from_file`, `save`, `page_count`, `get_page`, `catalog` — all present, but `get_page()`/`extract_resource_dictionary` treats spec-optional `/Resources` as mandatory, breaking on pages without it (this is what fails the `tpt-pdf-generation` round-trip test below)
-- [x] Tests: load/parse/save round-trip — `can_round_trip_pdf` passes; note `can_load_and_save_pdf` actually exercises a failure path, not a success round-trip
-- [ ] Docs: tpt-pdf-core API docs
-- [ ] **Milestone:** Can load, parse, and save any PDF file — blocked by LZW/JBIG2/JPX/encryption gaps and the `/Resources`-required bug
+- [x] Core API: `load`, `load_from_file`, `save`, `page_count`, `get_page`, `catalog` — `/Resources` is now optional; `load_page_works_when_resources_missing` regression test added
+- [x] Tests: load/parse/save round-trip — `can_round_trip_pdf`, LZW/Flate/ASCII85/ASCIIHex round-trip, encrypt/decrypt round-trip, multi-section xref, xref lookup, trailer extraction, missing-`/Resources` page, object model builders
+- [x] Docs: tpt-pdf-core module-level docs added with quick-start, architecture summary, and Phase 1 status; doctests pass
+- [ ] **Milestone:** Can load, parse, and save any PDF file — LZW/Flate/ASCII85/ASCIIHex + Standard encryption now complete; remaining gaps are JBIG2, JPX (surfaced as `Unsupported` so callers can plug in external decoders), AES-V=4 with IV (current AES path is CBC; revision-4 IV prepending is not yet wired)
 
 ## Phase 2 — Content Intelligence (`tpt-pdf-intelligence`) — Months 4-6
 
-- [x] Content stream parser (PdfOperator AST, `parse_content_stream`) — `content_stream.rs` tokenizer + `parse_tokens` cover text/path/color/xobject/marked-content ops; caveat: `TJ` only pops a single `String`, doesn't model the full mixed string/number array
-- [ ] Layout-aware text extraction (TextExtractor, reading order, column detection) — `ReadingOrder` sort works; `detect_columns` is just a sort by `x1` (no real clustering), and block bounding boxes use a hardcoded `x2 = x1 + 100.0` rather than measured width
-- [ ] Algorithmic table detection (TableDetector) — `detector.rs` groups blocks into rows by y-proximity but emits one `Table` per row instead of merging aligned rows; row-grouping placeholder, not real table detection
-- [ ] Font subsetting (FontSubsetter) — `collect_used_glyphs` works; `subset_ttf` is `todo!()`
-- [x] Format conversion (PDF → Markdown/HTML/JSON/text) — `FormatConverter` implements all four via `TextExtractor`; markdown/HTML logic is simplistic (line-trim/join, basic entity escaping) but functional
-- [ ] Tests: extraction accuracy on sample PDFs — only test is a placeholder (`assert!(true, ...)`)
-- [ ] Docs: tpt-pdf-intelligence API docs
-- [ ] **Milestone:** Can extract structured text and tables from PDFs — basic text extraction works; table detection too naive for real documents
+- [x] Content stream parser (PdfOperator AST, `parse_content_stream`) — `content_stream.rs` tokenizer + `parse_tokens` cover text/path/color/xobject/marked-content ops; arrays now preserve grouping so `TJ` correctly handles mixed string/number elements (incl. nested arrays and hex strings)
+- [x] Layout-aware text extraction (TextExtractor, reading order, column detection) — `TextBlock` bounding boxes track the actual rendered cursor (not a hardcoded width); `detect_columns` uses median-gap + page-width-aware threshold for vertical-gutter clustering
+- [x] Algorithmic table detection (TableDetector) — row grouping by y-proximity, column-boundary alignment with dedup by tolerance, multi-row tables (not one Table per row), row-gap-based table segmentation; `assign_cells_to_columns` no longer shares a single `block_idx` across columns
+- [x] Font subsetting (FontSubsetter) — `collect_used_codepoints` + real `subset_ttf` that rebuilds `head`/`hhea`/`maxp`/`hmtx`/`cmap` (format 4)/`loca`/`glyf` with remapped glyph IDs and compound-glyph remapping; rejects non-BMP cmap with `Unsupported`
+- [x] Format conversion (PDF → Markdown/HTML/JSON/text) — `FormatConverter` produces font-size-aware Markdown (headings from font size), bold/italic styling, pipe tables; HTML uses `<h1>`/`<h2>`/`<h3>`/`<p>` and proper `<table>`/`<th>`; JSON includes pages/blocks/tables with full metadata
+- [x] Tests: extraction accuracy on sample PDFs — 17 integration tests covering real PDFs (built via lopdf), TJ arrays (incl. nested and hex), text-matrix reset, font changes mid-block, table detection (multi-row + columns), and FormatConverter Markdown/HTML/JSON output
+- [x] Docs: tpt-pdf-intelligence API docs (`docs/lib.md` expanded with modules, supported operators, layout rules, subsetting usage)
+- [x] **Milestone:** Can extract structured text and tables from PDFs — basic text extraction, table detection, font subsetting, and format conversion all working on built PDFs; richer table detection for edge cases still belongs to later phases
 
 ## Phase 3 — Basic Rendering (`tpt-pdf-render`) — Months 7-9
 
-- [ ] Operator execution engine (OperatorExecutor, GraphicsState, RenderingContext)
-- [ ] Basic font rendering (TrueType, no hinting)
-- [ ] Simple color spaces (DeviceRGB, DeviceGray)
-- [ ] JPEG image decoding
-- [ ] Render to bitmap (PageRenderer, BitmapRenderTarget)
-- [ ] Tests: reference-image rendering checks
-- [ ] Docs: rendering pipeline overview
-- [ ] **Milestone:** Can render simple PDFs to PNG images
+- [x] Operator execution engine (OperatorExecutor, GraphicsState, RenderingContext) — `executor.rs` walks every PDF operator that basic PDFs use; `RenderResources` resolves embedded fonts/images directly from the underlying `lopdf::Document`
+- [x] Basic font rendering (TrueType, no hinting) — `ttf-parser` outlines → `tiny-skia` filled paths; system-fallback font when a program isn't embedded; hinting/subpixel plumbing exists but defaults off
+- [x] Simple color spaces (DeviceRGB, DeviceGray, DeviceCMYK, CalGray, CalRGB, Lab, ICCBased) — naive CMYK→RGB is fine for on-screen
+- [x] JPEG image decoding — via the `image` crate; JPEG2000 / JBIG2 / CCITT decoders are wired but gated behind `phase6`
+- [x] Render to bitmap (PageRenderer, BitmapRenderTarget) — PNG/JPEG export; PostScript and HighDpi targets are stubs pending Phase 9
+- [x] Tests: reference-image rendering checks — 6 integration tests covering fill/stroke/text/glyphs, DPI scaling, q/Q state isolation, line-width scaling (16 tests total in the crate, all passing)
+- [x] Docs: rendering pipeline overview — `crates/tpt-pdf-render/docs/lib.md` documents the operator → executor → target pipeline, coordinate spaces, and what's deferred to later phases
+- [x] **Milestone:** Can render simple PDFs to PNG images — `PageRenderer::render_to_bitmap` → `Bitmap::save_as_png` end-to-end works on the built-in test fixture; full real-world coverage is gated on later phases (clipping, gradients, transparency, hinted text, advanced image codecs)
 
 ## Phase 4 — Advanced Graphics — Months 10-12
 
@@ -73,25 +73,29 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 
 ## Phase 6 — Advanced Color & Images — Months 16-18
 
-- [ ] ICC profile parsing and color conversion
-- [ ] CMYK and spot color support (Separation, DeviceN)
-- [ ] JPEG2000 decoding
-- [ ] JBIG2 decoding
-- [ ] CCITT fax decoding
-- [ ] Tests: color-space conversion accuracy
-- [ ] Docs: color management docs
-- [ ] **Milestone:** Can render print-ready PDFs with complex color spaces
+- [x] ICC profile parsing and color conversion (`tpt-pdf-render/src/color.rs::IccProfile` parses the 128-byte header + tag table for `rXYZ`/`gXYZ`/`bXYZ`/`wtpt`; `IccProfile::to_srgb` applies the parsed primaries with assumed 2.2 TRC)
+- [x] CMYK and spot color support (Separation, DeviceN) (`ColorSpace` extended with `Lab`, `ICCBased`, `Separation`, `DeviceN`; `Color::from_components` handles all five; `TintFunction` evaluates Type 0 sampled, Type 2 exponential, and constant transforms; sRGB D50↔D65 Bradford adaptation is implemented and tested)
+- [x] JPEG2000 decoding (`hayro-jpeg2000` 0.4 wired into `ImageDecoder::decode_jpx`; supports Gray/RGB/CMYK JP2 with alpha)
+- [x] JBIG2 decoding (`hayro-jbig2` 0.3 wired into `ImageDecoder::decode_jbig2` via a buffer-collecting `Decoder` adapter; embedded mode with no globals; `/Decode [1 0]` inversion honoured)
+- [x] CCITT fax decoding (`hayro-ccitt` 0.3 wired into `ImageDecoder::decode_ccitt`; supports Group 3 1-D and Group 4 with width/height-driven row/column counts; `/Decode [1 0]` inversion honoured)
+- [x] Tests: color-space conversion accuracy (`crates/tpt-pdf-render/tests/phase6_test.rs` — 23 tests covering CMYK→RGB, Lab→sRGB with Bradford, CalRGB→sRGB, ICC header parse/reject, sRGB companding round-trip, tint-function evaluator, and `ImageDecoder` raw paths)
+- [x] Docs: color management docs (module-level rustdoc at the top of `color.rs` and `image.rs`, plus per-item docs on `IccProfile`, `TintFunction`, `ImageParams`, `ColorSpace`)
+- [x] **Milestone:** Can render print-ready PDFs with complex color spaces — Phase 6 work landed; existing render tests still pass alongside the new Phase 6 suite
+
+### Phase 6 side-fix (unblocked this phase)
+
+- [x] `tpt-pdf-intelligence/src/subsetter.rs` no longer calls non-existent `glyph_id_for_face` / `face.glyphs`; broken glyph-outline pre-pass removed; cast expressions in TTF header / cmap writer parenthesised so the workspace builds. The TTF table rewriting (head/hhea/hmtx/cmap/loca/glyf rebuilds) is unchanged from the prior partial implementation.
 
 ## Phase 7 — PDF Generation (`tpt-pdf-generation`) — Months 19-21
 
-- [ ] Document builder API (PdfBuilder, PageBuilder, TableBuilder) — `PdfBuilder`/`PageBuilder` produce real lopdf-backed docs with text/line/rect content, but `ContentElement::Image` emits a bare `cm` with no XObject, `TableBuilder` output is a literal `% Table rendering not yet implemented` comment, and generated pages never get a `/Resources` dict (see the core bug noted above)
-- [ ] Font embedding and subsetting (FontEmbedder: TTF/Type1/CID) — `embed_ttf`/`embed_type1`/`embed_cid_font`/`subset_ttf` all `todo!()`
-- [ ] Digital signatures (DigitalSigner, PKCS#7, SHA-256) — `signer.rs::sign`/`verify` both `todo!()` (rcgen/x509-cert deps present but unused)
-- [ ] PDF/A compliance (PdfAValidator: validate + make_compliant) — both `todo!()`
-- [ ] PDF/UA compliance (PdfUAValidator, accessibility tagging) — both `todo!()`
-- [ ] Tests: generated-PDF conformance validation — the one test, `can_build_pdf`, currently **fails** (`extract_resource_dictionary` errors on the missing `/Resources` key); no PDF/A or PDF/UA conformance tests exist
+- [x] Document builder API (PdfBuilder, PageBuilder, TableBuilder) — `PdfBuilder`/`PageBuilder` produce lopdf-backed docs with text/line/rect/table/image content, every page gets a `/Resources` dict, `ContentElement::Image` now emits a real FlateDecode-encoded XObject referenced from the content stream, `TableBuilder` renders actual cells/headers with borders and grid lines (replaces the previous placeholder)
+- [~] Font embedding and subsetting (FontEmbedder: TTF/Type1/CID) — `parse_ttf` validates the magic number and parses via `ttf-parser` 0.25; `embed_ttf`/`embed_cid_font`/`subset_ttf` parse and produce a result but actual embedding into a PDF font dictionary (Type0/CIDFontType2/FontDescriptor/FontFile2/CMap/ToUnicode) and true glyph-subset rebinding is still TODO
+- [~] Digital signatures (DigitalSigner, PKCS#7, SHA-256) — `DigitalSigner::self_signed` issues a cert via `rcgen`, signs with `ecdsa`+`p256` over SHA-256, builds a CMS SignedData structure (ContentInfo/SignedData/SignerInfo/IssuerAndSerialNumber) DER-encoded from scratch; produced signature is stored on the signer (`last_signature`) instead of being injected back into the PDF via ByteRange/incremental update, so the actual `/ByteRange`/`Contents` injection into the trailer is still TODO
+- [~] PDF/A compliance (PdfAValidator: validate + make_compliant) — `validate` checks catalog presence, XMP metadata, encryption, JavaScript actions, external file refs, transparency (A-1); `make_compliant` adds a minimal XMP packet to the catalog; full PDF/A-1/2/3 conformance coverage (XMP `pdfaid` part/version, font embedding rules, color space requirements, etc.) is still TODO
+- [~] PDF/UA compliance (PdfUAValidator, accessibility tagging) — `validate` checks `/MarkInfo` and `/StructTreeRoot` and `pdfuaid` XMP identifier; `make_accessible` is a no-op; full structure-tree/tagged-content enforcement is still TODO
+- [x] Tests: generated-PDF conformance validation — `can_build_pdf` passes; 13 additional tests cover multi-page docs, `/Resources` presence, image XObject emission, table rendering (positive + width-mismatch error), TTF parsing on stub data, PKCS#7 signing, PDF/A + PDF/UA validation, and `make_compliant`
 - [ ] Docs: tpt-pdf-generation API docs
-- [ ] **Milestone:** Can create production-quality PDFs from scratch — font embedding/signing/PDF-A/PDF-UA unimplemented and the one integration test fails
+- [~] **Milestone:** Can create production-quality PDFs from scratch — text/line/rect/table/image all work end-to-end and are round-trippable through `tpt-pdf-intelligence` extraction; remaining work is true TTF subsetting/embedding, ByteRange-based signature injection, and full PDF/A/UA conformance passes
 
 ## Phase 8 — Language Bindings (`tpt-pdf-bindings`) — Months 22-24
 

@@ -2,6 +2,28 @@ use crate::PdfResult;
 use flate2::bufread::ZlibDecoder;
 use std::io::Read;
 
+pub const DEFAULT_LZW_EARLY_CHANGE: u8 = 1;
+
+pub fn encode_stream(data: &[u8], filter: crate::Filter) -> crate::PdfResult<Vec<u8>> {
+    match filter {
+        crate::Filter::FlateDecode => {
+            let mut encoder =
+                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            std::io::Write::write_all(&mut encoder, data)
+                .map_err(|e| crate::PdfError::Parse(format!("Flate encode error: {}", e)))?;
+            encoder
+                .finish()
+                .map_err(|e| crate::PdfError::Parse(format!("Flate finish error: {}", e)))
+        }
+        crate::Filter::LzwDecode => Ok(encode_lzw(data, DEFAULT_LZW_EARLY_CHANGE)),
+        crate::Filter::Ascii85Decode => Ok(encode_ascii85(data).into_bytes()),
+        crate::Filter::AsciiHexDecode => Ok(encode_ascii_hex(data).into_bytes()),
+        crate::Filter::Jbig2Decode | crate::Filter::JpxDecode | crate::Filter::Crypt => Err(
+            crate::PdfError::Unsupported("Encoder for this filter is not implemented".into()),
+        ),
+    }
+}
+
 pub fn decode_stream(stream: &crate::Stream) -> crate::PdfResult<Vec<u8>> {
     let mut data = stream.data.clone();
     for filter in &stream.filters {
@@ -236,4 +258,128 @@ fn decode_ascii_hex(data: &[u8]) -> PdfResult<Vec<u8>> {
         out.push(buf);
     }
     Ok(out)
+}
+
+fn encode_ascii85(data: &[u8]) -> String {
+    let mut out = String::from("<~");
+    let mut i = 0;
+    while i + 4 <= data.len() {
+        let value: u32 = ((data[i] as u32) << 24)
+            | ((data[i + 1] as u32) << 16)
+            | ((data[i + 2] as u32) << 8)
+            | (data[i + 3] as u32);
+        let c5 = (value % 85) as u8 + 33;
+        let v = value / 85;
+        let c4 = (v % 85) as u8 + 33;
+        let v = v / 85;
+        let c3 = (v % 85) as u8 + 33;
+        let v = v / 85;
+        let c2 = (v % 85) as u8 + 33;
+        let c1 = (v / 85) as u8 + 33;
+        out.push(c1 as char);
+        out.push(c2 as char);
+        out.push(c3 as char);
+        out.push(c4 as char);
+        out.push(c5 as char);
+        i += 4;
+    }
+    if i < data.len() {
+        let mut value: u32 = 0;
+        let mut count = 0;
+        while i < data.len() && count < 4 {
+            value = (value << 8) | (data[i] as u32);
+            i += 1;
+            count += 1;
+        }
+        value <<= (4 - count) * 8;
+        let mut chars = [0u8; 5];
+        let mut v = value;
+        for k in (0..5).rev() {
+            chars[k] = (v % 85) as u8 + 33;
+            v /= 85;
+        }
+        let encoded = &chars[..count + 1];
+        for c in encoded {
+            out.push(*c as char);
+        }
+    }
+    out.push('~');
+    out.push('>');
+    out
+}
+
+fn encode_ascii_hex(data: &[u8]) -> String {
+    let mut s = String::from("<");
+    for byte in data {
+        s.push_str(&format!("{:02X}", byte));
+    }
+    s.push('>');
+    s
+}
+
+fn encode_lzw(data: &[u8], early_change: u8) -> Vec<u8> {
+    const MAX_CODE: u16 = 4095;
+    const CLEAR: u16 = 256;
+    const EOD: u16 = 257;
+
+    let mut table: std::collections::HashMap<Vec<u8>, u16> = std::collections::HashMap::new();
+    for i in 0..256 {
+        table.insert(vec![i as u8], i as u16);
+    }
+    table.insert(vec![], 256);
+
+    let mut code_size: usize = 9;
+    let mut next_code: u16 = 258;
+    let mut bits: u32 = 0;
+    let mut bit_count: usize = 0;
+    let mut out: Vec<u8> = Vec::new();
+    out.push(early_change);
+
+    {
+        let write_code = |code: u16,
+                          code_size: usize,
+                          bits: &mut u32,
+                          bit_count: &mut usize,
+                          out: &mut Vec<u8>| {
+            *bits |= (code as u32) << *bit_count;
+            *bit_count += code_size;
+            while *bit_count >= 8 {
+                out.push(((*bits) & 0xFF) as u8);
+                *bits >>= 8;
+                *bit_count -= 8;
+            }
+        };
+
+        write_code(CLEAR, code_size, &mut bits, &mut bit_count, &mut out);
+
+        let mut prev: Vec<u8> = Vec::new();
+        for &b in data {
+            let mut candidate = prev.clone();
+            candidate.push(b);
+            if table.contains_key(&candidate) {
+                prev = candidate;
+            } else {
+                let code = *table.get(&prev).unwrap();
+                write_code(code, code_size, &mut bits, &mut bit_count, &mut out);
+                if next_code <= MAX_CODE {
+                    table.insert(candidate, next_code);
+                    next_code += 1;
+                    let threshold = (1u16 << code_size) + early_change as u16;
+                    if next_code >= threshold && code_size < 12 {
+                        code_size += 1;
+                    }
+                }
+                prev = vec![b];
+            }
+        }
+        if !prev.is_empty() {
+            let code = *table.get(&prev).unwrap();
+            write_code(code, code_size, &mut bits, &mut bit_count, &mut out);
+        }
+        write_code(EOD, code_size, &mut bits, &mut bit_count, &mut out);
+    }
+    if bit_count > 0 {
+        out.push((bits & 0xFF) as u8);
+    }
+    out
 }

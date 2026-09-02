@@ -22,7 +22,12 @@ impl Bitmap {
         let mut file = std::fs::File::create(path)?;
         let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, quality);
         encoder
-            .write_image(rgb.as_raw(), self.width, self.height, image::ColorType::Rgb8)
+            .write_image(
+                rgb.as_raw(),
+                self.width,
+                self.height,
+                image::ColorType::Rgb8,
+            )
             .map_err(|e| crate::PdfError::Render(format!("JPEG save failed: {e}")))
     }
 }
@@ -33,7 +38,12 @@ impl Bitmap {
 pub trait RenderTarget {
     fn width(&self) -> u32;
     fn height(&self) -> u32;
-    fn fill_path(&mut self, path: &crate::executor::Path, color: crate::color::Color, even_odd: bool);
+    fn fill_path(
+        &mut self,
+        path: &crate::executor::Path,
+        color: crate::color::Color,
+        even_odd: bool,
+    );
     #[allow(clippy::too_many_arguments)]
     fn stroke_path(
         &mut self,
@@ -79,7 +89,12 @@ impl RenderTarget for BitmapRenderTarget {
         self.pixmap.height()
     }
 
-    fn fill_path(&mut self, path: &crate::executor::Path, color: crate::color::Color, even_odd: bool) {
+    fn fill_path(
+        &mut self,
+        path: &crate::executor::Path,
+        color: crate::color::Color,
+        even_odd: bool,
+    ) {
         let Some(p) = path.to_tiny_skia() else {
             return;
         };
@@ -128,7 +143,8 @@ impl RenderTarget for BitmapRenderTarget {
         let rgba = image.to_rgba8();
         let Some(img_pixmap) = tiny_skia::Pixmap::from_vec(
             rgba,
-            tiny_skia::IntSize::from_wh(image.width, image.height).unwrap_or(tiny_skia::IntSize::from_wh(1, 1).unwrap()),
+            tiny_skia::IntSize::from_wh(image.width, image.height)
+                .unwrap_or(tiny_skia::IntSize::from_wh(1, 1).unwrap()),
         ) else {
             return;
         };
@@ -163,25 +179,81 @@ impl RenderTarget for BitmapRenderTarget {
         let width = self.pixmap.width();
         let height = self.pixmap.height();
         let pixels = self.pixmap.pixels_mut();
+        let channels = bitmap.channels as usize;
         for gy in 0..bitmap.height {
             let py = y0 + gy as i64;
             if py < 0 || py as u32 >= height {
                 continue;
             }
             for gx in 0..bitmap.width {
-                let coverage = bitmap.data[(gy * bitmap.width + gx) as usize];
-                if coverage == 0 {
+                let px_x = x0 + gx as i64;
+                if px_x < 0 || px_x as u32 >= width {
                     continue;
                 }
-                let px = x0 + gx as i64;
-                if px < 0 || px as u32 >= width {
-                    continue;
+                let idx = (py as u32 * width + px_x as u32) as usize;
+                let p_idx = (gy * bitmap.width + gx) as usize * channels;
+                if channels == 1 {
+                    let coverage = bitmap.data[p_idx];
+                    if coverage != 0 {
+                        pixels[idx] = blend_over(pixels[idx], color, coverage);
+                    }
+                } else {
+                    // Subpixel: per-channel coverage modulates the source's R/G/B
+                    // independently before standard over-blending. A non-fully-lit
+                    // R-channel pixel pushes source red lower without affecting G/B.
+                    let r = bitmap.data[p_idx];
+                    let g = bitmap.data[p_idx + 1];
+                    let b = bitmap.data[p_idx + 2];
+                    if r == 0 && g == 0 && b == 0 {
+                        continue;
+                    }
+                    pixels[idx] = blend_over_rgb(pixels[idx], color, r, g, b);
                 }
-                let idx = (py as u32 * width + px as u32) as usize;
-                pixels[idx] = blend_over(pixels[idx], color, coverage);
             }
         }
     }
+}
+
+/// Subpixel over-compositing: each colour channel is scaled by its own coverage
+/// byte before blending onto the destination. This is the ClearType compositing
+/// model and produces the coloured fringes that give subpixel rendering its
+/// horizontal resolution advantage on LCD panels.
+fn blend_over_rgb(
+    dst: tiny_skia::PremultipliedColorU8,
+    color: crate::color::Color,
+    r_cov: u8,
+    g_cov: u8,
+    b_cov: u8,
+) -> tiny_skia::PremultipliedColorU8 {
+    let r_a = color.r * (r_cov as f32 / 255.0);
+    let g_a = color.g * (g_cov as f32 / 255.0);
+    let b_a = color.b * (b_cov as f32 / 255.0);
+    // Alpha is the union of the three channels (so the composite stays opaque
+    // even when only one channel is lit) — clamp to source alpha otherwise we
+    // would over-saturate low-coverage subpixel pixels.
+    let src_a = (r_a + g_a + b_a).min(color.a).max(r_a.max(g_a).max(b_a));
+    if src_a <= 0.0 {
+        return dst;
+    }
+    let src_r = r_a;
+    let src_g = g_a;
+    let src_b = b_a;
+    let inv = 1.0 - src_a;
+    let dst_a = dst.alpha() as f32 / 255.0;
+    let dst_r = dst.red() as f32 / 255.0;
+    let dst_g = dst.green() as f32 / 255.0;
+    let dst_b = dst.blue() as f32 / 255.0;
+    let out_a = src_a + dst_a * inv;
+    let out_r = src_r + dst_r * inv;
+    let out_g = src_g + dst_g * inv;
+    let out_b = src_b + dst_b * inv;
+    tiny_skia::PremultipliedColorU8::from_rgba(
+        (out_r * 255.0).round() as u8,
+        (out_g * 255.0).round() as u8,
+        (out_b * 255.0).round() as u8,
+        (out_a * 255.0).round() as u8,
+    )
+    .unwrap_or(dst)
 }
 
 /// Standard "over" compositing in premultiplied space: `coverage` (0-255) scales

@@ -4,7 +4,7 @@ use std::rc::Rc;
 use tpt_pdf_intelligence::content_stream::PdfOperator;
 
 use crate::color::{Color, ColorSpace};
-use crate::font::{Font, FontRenderer};
+use crate::font::{Font, FontRenderer, HintingMode, SubpixelMode};
 use crate::target::RenderTarget;
 
 /// Fallback horizontal advance (as a fraction of font size) used when no font
@@ -69,7 +69,10 @@ impl Matrix {
     }
 
     pub fn apply(&self, x: f64, y: f64) -> (f64, f64) {
-        (self.a * x + self.c * y + self.e, self.b * x + self.d * y + self.f)
+        (
+            self.a * x + self.c * y + self.e,
+            self.b * x + self.d * y + self.f,
+        )
     }
 
     pub fn to_tiny_skia(self) -> tiny_skia::Transform {
@@ -217,6 +220,11 @@ pub struct OperatorExecutor {
     pub state_stack: Vec<GraphicsState>,
     pub context: RenderingContext,
     fonts: HashMap<String, Option<Rc<Font>>>,
+    /// Global hinting / subpixel defaults applied to every glyph unless a font
+    /// cache entry has its own override. The font renderer re-parses the font
+    /// data per glyph, so these settings are applied at construction.
+    pub hinting: HintingMode,
+    pub subpixel: SubpixelMode,
 }
 
 const MAX_XOBJECT_DEPTH: u32 = 12;
@@ -228,7 +236,20 @@ impl OperatorExecutor {
             state_stack: Vec::new(),
             context: RenderingContext::default(),
             fonts: HashMap::new(),
+            hinting: HintingMode::None,
+            subpixel: SubpixelMode::None,
         }
+    }
+
+    /// Builder-style setter for the default text rasterization config. Per-glyph
+    /// settings can still be overridden through the `FontRenderer` constructor in
+    /// `show_text`, but the dominant signal is the global one — a PDF with no
+    /// explicit text-rendering intent and a viewer that wants ClearType just sets
+    /// `with_text_rasterization` once.
+    pub fn with_text_rasterization(mut self, hinting: HintingMode, subpixel: SubpixelMode) -> Self {
+        self.hinting = hinting;
+        self.subpixel = subpixel;
+        self
     }
 
     pub fn execute(
@@ -293,7 +314,8 @@ impl OperatorExecutor {
             ShowTextWithPositioning(elements) => {
                 for element in elements {
                     if element.adjustment != 0.0 {
-                        let tx = -element.adjustment / 1000.0 * self.state.font_size
+                        let tx = -element.adjustment / 1000.0
+                            * self.state.font_size
                             * (self.state.horizontal_scaling / 100.0);
                         let m = Matrix::translation(tx, 0.0).then(&self.context.text_matrix);
                         self.context.text_matrix = m;
@@ -305,7 +327,9 @@ impl OperatorExecutor {
             SetWordSpacing(v) => self.state.word_spacing = *v,
             SetHorizontalScaling(v) => self.state.horizontal_scaling = *v,
             SetTextRise(v) => self.state.text_rise = *v,
-            SetTextRenderingMode(mode) => self.state.text_rendering_mode = TextRenderingMode::from_code(*mode),
+            SetTextRenderingMode(mode) => {
+                self.state.text_rendering_mode = TextRenderingMode::from_code(*mode)
+            }
             SaveState => self.state_stack.push(self.state.clone()),
             RestoreState => {
                 if let Some(s) = self.state_stack.pop() {
@@ -423,9 +447,16 @@ impl OperatorExecutor {
             }
             // Shading patterns, inline images and marked content are out of
             // scope for basic rendering.
-            Shade(_) | BeginInlineImage | InlineImageData(_) | EndInlineImage
-            | BeginMarkedContent(_) | BeginMarkedContentWithProperties(_, _) | EndMarkedContent => {}
-            DrawXObject(xobject_ref) => self.draw_xobject(&xobject_ref.0, resources, target, depth)?,
+            Shade(_)
+            | BeginInlineImage
+            | InlineImageData(_)
+            | EndInlineImage
+            | BeginMarkedContent(_)
+            | BeginMarkedContentWithProperties(_, _)
+            | EndMarkedContent => {}
+            DrawXObject(xobject_ref) => {
+                self.draw_xobject(&xobject_ref.0, resources, target, depth)?
+            }
         }
         Ok(())
     }
@@ -454,9 +485,12 @@ impl OperatorExecutor {
         let (d1x, d1y) = self.state.ctm.apply(x1, y1);
         let (d2x, d2y) = self.state.ctm.apply(x2, y2);
         let (d3x, d3y) = self.state.ctm.apply(x3, y3);
-        self.context.current_path.segments.push(PathSegment::CubicTo(
-            d1x as f32, d1y as f32, d2x as f32, d2y as f32, d3x as f32, d3y as f32,
-        ));
+        self.context
+            .current_path
+            .segments
+            .push(PathSegment::CubicTo(
+                d1x as f32, d1y as f32, d2x as f32, d2y as f32, d3x as f32, d3y as f32,
+            ));
     }
 
     fn close_path(&mut self) {
@@ -504,11 +538,11 @@ impl OperatorExecutor {
         if let Some(cached) = self.fonts.get(&name) {
             return cached.clone();
         }
-        let bytes = resources
+        let resolved = resources
             .dict
             .and_then(|dict| resolve_font_program(resources.doc, dict, &name));
-        let font = bytes
-            .and_then(|b| Font::from_bytes(b).ok())
+        let font = resolved
+            .and_then(|(kind, b)| Font::from_kind(b, kind).ok())
             .or_else(Font::load_system_fallback)
             .map(Rc::new);
         self.fonts.insert(name, font.clone());
@@ -525,7 +559,11 @@ impl OperatorExecutor {
             return Ok(());
         }
         let font = self.resolve_font(resources);
-        let renderer = font.as_ref().map(|f| FontRenderer::new((**f).clone()));
+        let renderer = font.as_ref().map(|f| {
+            FontRenderer::new((**f).clone())
+                .with_hinting(self.hinting)
+                .with_subpixel(self.subpixel)
+        });
         let visible = self.state.text_rendering_mode != TextRenderingMode::Invisible;
         let th = self.state.horizontal_scaling / 100.0;
 
@@ -536,7 +574,10 @@ impl OperatorExecutor {
 
         for ch in text.chars() {
             let glyph_id = font.as_ref().and_then(|f| f.glyph_index(ch));
-            let upm = font.as_ref().map(|f| f.units_per_em().max(1.0)).unwrap_or(1.0);
+            let upm = font
+                .as_ref()
+                .map(|f| f.units_per_em().max(1.0))
+                .unwrap_or(1.0);
 
             let mut raw_advance = 0.0;
             if let (Some(font), Some(renderer), Some(gid)) = (&font, &renderer, glyph_id) {
@@ -565,13 +606,19 @@ impl OperatorExecutor {
                 }
             }
 
-            let word_spacing = if ch == ' ' { self.state.word_spacing } else { 0.0 };
+            let word_spacing = if ch == ' ' {
+                self.state.word_spacing
+            } else {
+                0.0
+            };
             let advance_em = if font.is_some() {
                 raw_advance / upm
             } else {
                 NO_FONT_ADVANCE_EM
             };
-            let tx = (advance_em * self.state.font_size + self.state.character_spacing + word_spacing) * th;
+            let tx =
+                (advance_em * self.state.font_size + self.state.character_spacing + word_spacing)
+                    * th;
             let m = Matrix::translation(tx, 0.0).then(&self.context.text_matrix);
             self.context.text_matrix = m;
         }
@@ -592,7 +639,11 @@ impl OperatorExecutor {
             return Ok(());
         };
         match xobject {
-            XObjectData::Image { format, params, data } => {
+            XObjectData::Image {
+                format,
+                params,
+                data,
+            } => {
                 let decoder = crate::image::ImageDecoder;
                 match decoder.decode(&data, format, &params) {
                     Ok(image) => target.draw_image(&image, &self.state.ctm),
@@ -629,15 +680,36 @@ fn resolve_lopdf_object<'a>(doc: &'a lopdf::Document, obj: &'a lopdf::Object) ->
     }
 }
 
-fn resolve_lopdf_dict<'a>(doc: &'a lopdf::Document, obj: &'a lopdf::Object) -> Option<&'a lopdf::Dictionary> {
+fn resolve_lopdf_dict<'a>(
+    doc: &'a lopdf::Document,
+    obj: &'a lopdf::Object,
+) -> Option<&'a lopdf::Dictionary> {
     resolve_lopdf_object(doc, obj).as_dict().ok()
 }
 
-fn resolve_font_program(doc: &lopdf::Document, resources_dict: &lopdf::Dictionary, name: &str) -> Option<Vec<u8>> {
+fn resolve_font_program(
+    doc: &lopdf::Document,
+    resources_dict: &lopdf::Dictionary,
+    name: &str,
+) -> Option<(crate::font::FontKind, Vec<u8>)> {
+    use crate::font::FontKind;
     let font_dict = resolve_lopdf_dict(doc, resources_dict.get(b"Font").ok()?)?;
     let font_obj = resolve_lopdf_object(doc, font_dict.get(name.as_bytes()).ok()?);
     let font_obj_dict = font_obj.as_dict().ok()?;
 
+    // Determine the high-level font kind from the dictionary's /Subtype. PDFs
+    // use several equivalent spellings, all of which map to the same on-disk
+    // program type here.
+    let subtype = font_obj_dict
+        .get(b"Subtype")
+        .ok()
+        .and_then(|o| o.as_name().ok())
+        .map(|n| n.to_vec());
+    let is_type0 = matches!(subtype.as_deref(), Some(b"Type0"));
+    let is_cid = matches!(subtype.as_deref(), Some(b"CIDFontType0" | b"CIDFontType2"));
+
+    // Walk to the font descriptor — either directly on this dictionary or, for
+    // Type0/CID composite fonts, on the first descendant font.
     let descriptor_dict = if let Ok(fd) = font_obj_dict.get(b"FontDescriptor") {
         resolve_lopdf_dict(doc, fd)
     } else if let Ok(descendants) = font_obj_dict.get(b"DescendantFonts") {
@@ -652,14 +724,37 @@ fn resolve_font_program(doc: &lopdf::Document, resources_dict: &lopdf::Dictionar
         None
     }?;
 
-    let file2 = descriptor_dict.get(b"FontFile2").ok()?;
-    match resolve_lopdf_object(doc, file2) {
+    // Pick the embedded font file stream by its key. PDFs use:
+    //   /FontFile  -> Type 1 (PFB or PFA bytes)
+    //   /FontFile2 -> TrueType (.ttf)
+    //   /FontFile3 -> CFF (.otf/CFF), CIDFont program (subset or full)
+    // /FontFile3 with /Subtype /CIDFontType0 means CIDFontType0 (CFF-based),
+    // /CIDFontType2 means CIDFontType2 (TrueType-based, so still FontFile2
+    // in practice — fall back to FontFile2 below if we see a CIDFontType2).
+    let (key, kind) = if is_cid && subtype.as_deref() == Some(b"CIDFontType2") {
+        (b"FontFile2".as_slice(), FontKind::TrueType)
+    } else if is_cid {
+        (b"FontFile3".as_slice(), FontKind::CidFont)
+    } else {
+        match subtype.as_deref() {
+            Some(b"TrueType") | Some(b"OpenType") => (b"FontFile2".as_slice(), FontKind::TrueType),
+            Some(b"Type1") | Some(b"MMType1") => (b"FontFile".as_slice(), FontKind::Type1),
+            Some(b"CIDFontType0") => (b"FontFile3".as_slice(), FontKind::CidFont),
+            Some(b"Type0") => (b"FontFile3".as_slice(), FontKind::CidFont),
+            _ => (b"FontFile2".as_slice(), FontKind::TrueType),
+        }
+    };
+    let _ = is_type0; // suppress unused-variable if /Type0 paths already matched above
+
+    let file_obj = descriptor_dict.get(key).ok()?;
+    let bytes = match resolve_lopdf_object(doc, file_obj) {
         lopdf::Object::Stream(stream) => stream
             .decompressed_content()
             .ok()
             .or_else(|| Some(stream.content.clone())),
         _ => None,
-    }
+    }?;
+    Some((kind, bytes))
 }
 
 enum XObjectData {
@@ -675,14 +770,22 @@ enum XObjectData {
     },
 }
 
-fn resolve_xobject(doc: &lopdf::Document, resources_dict: &lopdf::Dictionary, name: &str) -> Option<XObjectData> {
+fn resolve_xobject(
+    doc: &lopdf::Document,
+    resources_dict: &lopdf::Dictionary,
+    name: &str,
+) -> Option<XObjectData> {
     let xobject_dict = resolve_lopdf_dict(doc, resources_dict.get(b"XObject").ok()?)?;
     let resolved = resolve_lopdf_object(doc, xobject_dict.get(name.as_bytes()).ok()?);
     let stream = match resolved {
         lopdf::Object::Stream(s) => s,
         _ => return None,
     };
-    let subtype = stream.dict.get(b"Subtype").ok().and_then(|o| o.as_name().ok())?;
+    let subtype = stream
+        .dict
+        .get(b"Subtype")
+        .ok()
+        .and_then(|o| o.as_name().ok())?;
 
     if subtype == b"Image" {
         let width = stream.dict.get(b"Width").ok()?.as_i64().ok()? as u32;
@@ -705,6 +808,8 @@ fn resolve_xobject(doc: &lopdf::Document, resources_dict: &lopdf::Dictionary, na
                     height,
                     bits_per_component: 8,
                     color_space: ColorSpace::DeviceRGB,
+                    black_is_one: false,
+                    ccitt_group_4: false,
                 },
                 data: stream.content.clone(),
             });
@@ -727,6 +832,8 @@ fn resolve_xobject(doc: &lopdf::Document, resources_dict: &lopdf::Dictionary, na
                 height,
                 bits_per_component: bpc,
                 color_space: cs_name,
+                black_is_one: false,
+                ccitt_group_4: false,
             },
             data: content,
         });
@@ -746,7 +853,10 @@ fn resolve_xobject(doc: &lopdf::Document, resources_dict: &lopdf::Dictionary, na
                     return None;
                 }
                 let n = |o: &lopdf::Object| -> f64 {
-                    o.as_f32().map(|v| v as f64).or_else(|_| o.as_i64().map(|v| v as f64)).unwrap_or(0.0)
+                    o.as_f32()
+                        .map(|v| v as f64)
+                        .or_else(|_| o.as_i64().map(|v| v as f64))
+                        .unwrap_or(0.0)
                 };
                 Some(Matrix {
                     a: n(&arr[0]),
@@ -825,4 +935,3 @@ mod tests {
         assert_eq!(flip.apply(50.0, 50.0), (100.0, 100.0));
     }
 }
-
