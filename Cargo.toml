@@ -6,6 +6,7 @@ members = [
     "crates/tpt-pdf-render",
     "crates/tpt-pdf-generation",
     "crates/tpt-pdf-viewer",
+    "crates/tpt-pdf-bindings/crates/tpt-pdf-capi",
 ]
 
 [workspace.package]

@@ -1,0 +1,24 @@
+[package]
+name = "tpt-pdf-capi"
+version = "0.1.0"
+edition = "2021"
+description = "C ABI for the tpt-pdf stack (load/save/extract/render/generate over an opaque-handle API)"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+links = "tpt_pdf"
+
+[lib]
+name = "tpt_pdf_capi"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+tpt-pdf-core = { path = "../../../tpt-pdf-core" }
+tpt-pdf-intelligence = { path = "../../../tpt-pdf-intelligence" }
+tpt-pdf-render = { path = "../../../tpt-pdf-render" }
+tpt-pdf-generation = { path = "../../../tpt-pdf-generation" }
+lopdf = "0.33"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+cbindgen = { version = "0.27", default-features = false }

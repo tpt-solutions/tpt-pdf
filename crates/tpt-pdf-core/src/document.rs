@@ -129,11 +129,6 @@ impl PdfDocument {
     }
 
     pub fn from_lopdf(doc: lopdf::Document) -> PdfResult<Self> {
-        eprintln!("DEBUG: trailer has Root: {}", doc.trailer.has(b"Root"));
-        eprintln!("DEBUG: objects count: {}", doc.objects.len());
-        if let Ok(catalog) = doc.catalog() {
-            eprintln!("DEBUG: catalog has Pages: {}", catalog.has(b"Pages"));
-        }
         let version = match doc.version.as_str() {
             "1.3" => PdfVersion::V1_3,
             "1.4" => PdfVersion::V1_4,
@@ -153,9 +148,7 @@ impl PdfDocument {
                 .collect(),
         );
         let pages = extract_page_refs(&doc)?;
-        eprintln!("DEBUG: extract_page_refs ok, count={}", pages.len());
         let catalog = extract_catalog(&doc)?;
-        eprintln!("DEBUG: extract_catalog ok");
         Ok(Self {
             version,
             trailer,
@@ -365,41 +358,27 @@ fn extract_contents(_doc: &lopdf::Document, page: &lopdf::Object) -> PdfResult<V
 }
 
 fn extract_page_refs(doc: &lopdf::Document) -> PdfResult<Vec<PageRef>> {
-    eprintln!("DEBUG extract_page_refs: starting");
     let catalog = doc
         .catalog()
         .map_err(|e| crate::PdfError::Parse(format!("catalog() failed: {}", e)))?;
-    eprintln!("DEBUG extract_page_refs: catalog ok");
     let pages_ref = catalog
         .get(b"Pages")
         .map_err(|e| crate::PdfError::Parse(format!("Pages key failed: {}", e)))?;
-    eprintln!("DEBUG extract_page_refs: Pages key ok");
     let pages_number = pages_ref
         .as_reference()
         .map_err(|e| crate::PdfError::Parse(format!("as_reference failed: {}", e)))?;
-    eprintln!(
-        "DEBUG extract_page_refs: as_reference ok, id={:?}",
-        pages_number
-    );
     let pages_obj = doc
         .get_object(pages_number)
         .map_err(|e| crate::PdfError::Parse(format!("get_object failed: {}", e)))?;
-    eprintln!("DEBUG extract_page_refs: get_object ok");
     let pages_dict = pages_obj
         .as_dict()
         .map_err(|e| crate::PdfError::Parse(format!("as_dict failed: {}", e)))?;
-    eprintln!("DEBUG extract_page_refs: as_dict ok");
     let kids = pages_dict
         .get(b"Kids")
         .map_err(|e| crate::PdfError::Parse(format!("Kids key failed: {}", e)))?;
-    eprintln!("DEBUG extract_page_refs: Kids key ok");
     let kids_arr = kids
         .as_array()
         .map_err(|e| crate::PdfError::Parse(format!("as_array failed: {}", e)))?;
-    eprintln!(
-        "DEBUG extract_page_refs: Kids is array, len={}",
-        kids_arr.len()
-    );
     let mut result = Vec::new();
     for kid in kids_arr {
         if let Ok(number) = kid.as_reference() {
@@ -413,19 +392,15 @@ fn extract_page_refs(doc: &lopdf::Document) -> PdfResult<Vec<PageRef>> {
 }
 
 fn extract_catalog(doc: &lopdf::Document) -> PdfResult<Catalog> {
-    eprintln!("DEBUG extract_catalog: starting");
     let catalog_dict = doc
         .catalog()
         .map_err(|e| crate::PdfError::Parse(format!("catalog() failed: {}", e)))?;
-    eprintln!("DEBUG extract_catalog: catalog ok");
     let pages = catalog_dict
         .get(b"Pages")
         .map_err(|e| crate::PdfError::Parse(format!("Pages key failed: {}", e)))?;
-    eprintln!("DEBUG extract_catalog: Pages key ok");
     let _pages_number = pages
         .as_reference()
         .map_err(|e| crate::PdfError::Parse(format!("as_reference failed: {}", e)))?;
-    eprintln!("DEBUG extract_catalog: as_reference ok");
     let extensions = match catalog_dict.get(b"Extensions") {
         Ok(obj) => match obj.as_dict() {
             Ok(d) => {

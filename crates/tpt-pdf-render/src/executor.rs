@@ -5,7 +5,8 @@ use tpt_pdf_intelligence::content_stream::PdfOperator;
 
 use crate::color::{Color, ColorSpace};
 use crate::font::{Font, FontRenderer, HintingMode, SubpixelMode};
-use crate::target::RenderTarget;
+use crate::pipeline::BlendMode;
+use crate::target::{PaintOptions, RenderTarget};
 
 /// Fallback horizontal advance (as a fraction of font size) used when no font
 /// program could be resolved at all, so text still advances in roughly the
@@ -166,6 +167,12 @@ pub struct GraphicsState {
     pub text_leading: f64,
     pub text_rendering_mode: TextRenderingMode,
     pub text_rise: f64,
+    /// Current paint blend mode (Phase 4). Drives transparency-group compositing.
+    pub blend_mode: BlendMode,
+    /// Fill / stroke alpha in `[0, 1]`. Modulates the color's alpha at composite
+    /// time. Set by the `gs` operator's `/CA` (stroke) / `/ca` (fill) entries.
+    pub fill_alpha: f32,
+    pub stroke_alpha: f32,
 }
 
 impl Default for GraphicsState {
@@ -188,6 +195,9 @@ impl Default for GraphicsState {
             text_leading: 0.0,
             text_rendering_mode: TextRenderingMode::Fill,
             text_rise: 0.0,
+            blend_mode: BlendMode::Normal,
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
         }
     }
 }
@@ -202,9 +212,10 @@ pub struct RenderingContext {
     pub subpath_start: (f64, f64),
     pub text_matrix: Matrix,
     pub text_line_matrix: Matrix,
-    /// Set by `W`/`W*`; consumed (and cleared) by the next path-painting operator.
-    /// Clip enforcement itself is deferred to Phase 4 ("Clipping paths").
-    pending_clip: bool,
+    /// When set, the current path is the active clip and `Stroke`/`Fill`/
+    /// `EndPath` should consume (intersect) the clip rather than paint. Cleared
+    /// on `Q` so the clip stack is correctly unwound.
+    pub pending_clip: bool,
 }
 
 /// Read-only access to the raw document needed to resolve resources

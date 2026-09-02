@@ -115,13 +115,13 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 
 ## Phase 9 — Print Production — Months 25-27
 
-- [ ] PostScript output target (PostScriptRenderTarget)
-- [ ] High-DPI rendering (HighDpiRenderTarget, 300/600 DPI)
-- [ ] Print marks and bleeds
-- [ ] Color separation
-- [ ] Tests: print-output validation
-- [ ] Docs: print production guide
-- [ ] **Milestone:** Can send PDFs directly to printers with correct output
+- [x] PostScript output target (`PageRenderer::render_to_postscript` + `PostScriptWriter<W>` streaming `RenderTarget`; DSC header + `BoundingBox` + prolog, path → `moveto/lineto/curveto/closepath`, fill/stroke with `setrgbcolor`/`setgray`, images + glyph bitmaps as Level 2 `ImageType 1` dictionaries hex-encoded in-stream)
+- [x] High-DPI rendering (`HighDpiRenderTarget::draft/screen/press/premium` with the standard 72/150/300/600 DPI presets; `DRAFT_DPI`/`SCREEN_DPI`/`PRESS_DPI`/`PREMIUM_DPI` constants exposed for callers that want to size a target themselves)
+- [x] Print marks and bleeds (`PrintMarks::default()` with crop + bleed + registration marks at Adobe's 9pt offset / 18pt length defaults; `PrintMarks::none()` for a clean boundary; `bleed_extended_pixel_size` for sizing the bleed-extended target)
+- [x] Color separation (`rgb_to_cmyk` naive-multiply inversion; `separate_cmyk(&bitmap)` returns four `SeparationPlate`s with alpha-aware blending toward white for transparent pixels; `CmykChannel::all()` for iteration)
+- [x] Tests: print-output validation — `crates/tpt-pdf-render/tests/phase9_test.rs` with 18 tests covering DSC header, end-to-end PostScript emission from a real PDF, gray vs RGB color components, press/premium/draft pixel dimensions, print-mark painting in the bleed zone without disturbing page interior, `PrintMarks::none()` leaving the target clean, bleed extension math, CMYK plate values for pure red / black / white, alpha-blend of transparent pixels, and channel naming
+- [x] Docs: print production guide — `crates/tpt-pdf-render/docs/lib.md` gained a "Phase 9 — Print production" section with quick-start snippets for PostScript, high-DPI, marks+bleed, and color separation, plus a "what this does not cover" list (font embedding into PS, ICC-tagged CMYK, OPI/DCS, PDF/X conformance)
+- [x] **Milestone:** Can send PDFs directly to printers with correct output — `PageRenderer::render_to_postscript` end-to-end on a real PDF, press/premium DPI raster targets, crop/bleed/registration marks, and CMYK plate separation all green; render crate's full suite (67 tests) still passes alongside the new Phase 9 tests, and `cargo clippy -p tpt-pdf-render --all-targets` reports no new warnings from Phase 9 code
 
 ## Phase 10 — Viewer Application (`tpt-pdf-viewer`) — Months 28-30
 

@@ -1,7 +1,7 @@
 pub mod content_stream;
 mod converter;
 mod detector;
-mod extractor;
+pub mod extractor;
 mod subsetter;
 
 pub use content_stream::{ContentStream, PdfOperator};
