@@ -4,7 +4,7 @@
 use tpt_pdf_intelligence::{FormatConverter, TextExtractor};
 
 use crate::error::ErrorCode;
-use crate::{bytes_to_c_string, run_ffi, write_err, PdfDocument};
+use crate::{bytes_to_c_string, run_ffi, write_err, DocumentInner, PdfDocument};
 
 /// Extract plain text from a single page (1-indexed). Caller frees with
 /// [`crate::tpt_pdf_string_free`]. Returns NULL on failure.
@@ -18,7 +18,7 @@ pub unsafe extern "C" fn tpt_pdf_document_extract_page_text(
             write_err(slot, b"null document".to_vec());
             return Err(ErrorCode::InvalidArgument);
         }
-        let doc_ref = &(*doc).0;
+        let doc_ref = &(*(doc as *mut DocumentInner)).0;
         let page = doc_ref.get_page(page_number).map_err(|e| {
             write_err(slot, format!("get_page failed: {e}").into_bytes());
             ErrorCode::Parse
@@ -48,7 +48,7 @@ pub unsafe extern "C" fn tpt_pdf_document_extract_page_markdown(
             write_err(slot, b"null document".to_vec());
             return Err(ErrorCode::InvalidArgument);
         }
-        let doc_ref = &(*doc).0;
+        let doc_ref = &(*(doc as *mut DocumentInner)).0;
         let page = doc_ref.get_page(page_number).map_err(|e| {
             write_err(slot, format!("get_page failed: {e}").into_bytes());
             ErrorCode::Parse
@@ -77,7 +77,7 @@ pub unsafe extern "C" fn tpt_pdf_document_extract_page_html(
             write_err(slot, b"null document".to_vec());
             return Err(ErrorCode::InvalidArgument);
         }
-        let doc_ref = &(*doc).0;
+        let doc_ref = &(*(doc as *mut DocumentInner)).0;
         let page = doc_ref.get_page(page_number).map_err(|e| {
             write_err(slot, format!("get_page failed: {e}").into_bytes());
             ErrorCode::Parse
@@ -103,7 +103,7 @@ pub unsafe extern "C" fn tpt_pdf_document_to_markdown(doc: *mut PdfDocument) -> 
             write_err(slot, b"null document".to_vec());
             return Err(ErrorCode::InvalidArgument);
         }
-        match FormatConverter::pdf_to_markdown(&(*doc).0) {
+        match FormatConverter::pdf_to_markdown(&(*(doc as *mut DocumentInner)).0) {
             Ok(s) => Ok(bytes_to_c_string(s.into_bytes())),
             Err(e) => {
                 write_err(slot, format!("pdf_to_markdown failed: {e}").into_bytes());
@@ -123,7 +123,7 @@ pub unsafe extern "C" fn tpt_pdf_document_to_html(doc: *mut PdfDocument) -> *mut
             write_err(slot, b"null document".to_vec());
             return Err(ErrorCode::InvalidArgument);
         }
-        match FormatConverter::pdf_to_html(&(*doc).0) {
+        match FormatConverter::pdf_to_html(&(*(doc as *mut DocumentInner)).0) {
             Ok(s) => Ok(bytes_to_c_string(s.into_bytes())),
             Err(e) => {
                 write_err(slot, format!("pdf_to_html failed: {e}").into_bytes());
@@ -144,7 +144,7 @@ pub unsafe extern "C" fn tpt_pdf_document_to_json(doc: *mut PdfDocument) -> *mut
             write_err(slot, b"null document".to_vec());
             return Err(ErrorCode::InvalidArgument);
         }
-        match FormatConverter::pdf_to_json(&(*doc).0) {
+        match FormatConverter::pdf_to_json(&(*(doc as *mut DocumentInner)).0) {
             Ok(value) => Ok(bytes_to_c_string(value.to_string().into_bytes())),
             Err(e) => {
                 write_err(slot, format!("pdf_to_json failed: {e}").into_bytes());
@@ -209,7 +209,7 @@ pub unsafe extern "C" fn tpt_pdf_document_extract_page_tables(
             write_err(slot, b"null document or header".to_vec());
             return Err(ErrorCode::InvalidArgument);
         }
-        let doc_ref = &(*doc).0;
+        let doc_ref = &(*(doc as *mut DocumentInner)).0;
         let mut extractor = TextExtractor::new();
         extractor.set_table_detection(true);
         let page = doc_ref.get_page(page_number).map_err(|e| {

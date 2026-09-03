@@ -36,18 +36,36 @@ pub use error::{ErrorCode, LAST_ERROR};
 // Opaque handle types
 // -------------------------------------------------------------------------
 
+/// Opaque in-memory storage for a `PdfDocument` handle. Not exposed to C.
+#[repr(C)]
+pub(crate) struct DocumentInner(tpt_pdf_core::PdfDocument);
+
+/// Opaque in-memory storage for a `PdfBuilder` handle. Not exposed to C.
+#[repr(C)]
+pub(crate) struct BuilderInner(tpt_pdf_generation::PdfBuilder);
+
+/// Opaque in-memory storage for a `PdfPageBuilder` handle. Not exposed to C.
+#[repr(C)]
+pub(crate) struct PageBuilderInner(tpt_pdf_generation::PageBuilder);
+
 /// An in-memory PDF document. Returned by every load / build entry point and
 /// owned by the C caller; free with [`tpt_pdf_document_free`].
 ///
 /// Opaque to C — accessed only through the `extern "C"` functions in this
-/// crate. The Rust representation is `Box<DocumentInner>` allocated by this
-/// crate and cast to `*mut PdfDocument` for the FFI; the C side never
-/// dereferences the pointer (only passes it back).
-pub enum PdfDocument {}
+/// crate. The Rust representation is `Box<DocumentInner>` cast to
+/// `*mut PdfDocument` for the FFI; the C side never dereferences the
+/// pointer (only passes it back).
+#[repr(C)]
+pub struct PdfDocument {
+    _private: [u8; 0],
+}
 
 /// A document builder. Free with [`tpt_pdf_builder_free`] or seal into a
 /// `PdfDocument` via [`tpt_pdf_builder_build`].
-pub enum PdfBuilder {}
+#[repr(C)]
+pub struct PdfBuilder {
+    _private: [u8; 0],
+}
 
 /// A rasterized RGBA8 bitmap (top-to-bottom, row-major). The fields
 /// `width` / `height` / `data` / `data_len` are read directly by C and
@@ -61,28 +79,13 @@ pub struct PdfBitmap {
     pub data_len: usize,
 }
 
-/// Real backing storage for an opaque `PdfDocument` handle. Not `pub` —
-/// never visible to C. The FFI entry points use `Box<DocumentInner>` and
-/// cast to `*mut PdfDocument` (a ZST pointer with the same size as a
-/// regular pointer), which is sound because the C side only forwards
-/// the pointer back into `_free` / accessor functions.
-#[repr(C)]
-pub(crate) struct DocumentInner(tpt_pdf_core::PdfDocument);
-
-/// Real backing storage for an opaque `PdfBuilder` handle. See
-/// [`DocumentInner`] for the pointer-cast rationale.
-#[repr(C)]
-pub(crate) struct BuilderInner(tpt_pdf_generation::PdfBuilder);
-
-/// Real backing storage for an opaque `PdfPageBuilder` handle. See
-/// [`DocumentInner`] for the pointer-cast rationale.
-#[repr(C)]
-pub(crate) struct PageBuilderInner(tpt_pdf_generation::PageBuilder);
-
 /// A mid-construction page (text/line/rect/image/table elements). Free
 /// with [`tpt_pdf_page_builder_free`] or attach to a `PdfBuilder` via
 /// [`tpt_pdf_builder_add_page`].
-pub enum PdfPageBuilder {}
+#[repr(C)]
+pub struct PdfPageBuilder {
+    _private: [u8; 0],
+}
 
 // -------------------------------------------------------------------------
 // Internal helpers used by every entry point

@@ -3,7 +3,7 @@
 use tpt_pdf_render::{Bitmap, PageRenderer};
 
 use crate::error::ErrorCode;
-use crate::{run_ffi, slice_to_c_buffer, write_err, PdfBitmap, PdfDocument};
+use crate::{run_ffi, slice_to_c_buffer, write_err, DocumentInner, PdfBitmap, PdfDocument};
 
 /// Render a single page (1-indexed) to an RGBA8 bitmap at the given DPI.
 /// The returned `PdfBitmap*` owns both the descriptor and the pixel
@@ -25,7 +25,7 @@ pub unsafe extern "C" fn tpt_pdf_document_render_page_bitmap(
             write_err(slot, format!("dpi {dpi} out of range [1, 2400]").into_bytes());
             return Err(ErrorCode::InvalidArgument);
         }
-        let doc_ref = &(*doc).0;
+        let doc_ref = &(*(doc as *mut DocumentInner)).0;
         let page = doc_ref.get_page(page_number).map_err(|e| {
             write_err(slot, format!("get_page failed: {e}").into_bytes());
             ErrorCode::Parse
@@ -69,7 +69,7 @@ pub unsafe extern "C" fn tpt_pdf_document_render_page_png(
             write_err(slot, format!("dpi {dpi} out of range [1, 2400]").into_bytes());
             return Err(ErrorCode::InvalidArgument);
         }
-        let doc_ref = &(*doc).0;
+        let doc_ref = &(*(doc as *mut DocumentInner)).0;
         let page = doc_ref.get_page(page_number).map_err(|e| {
             write_err(slot, format!("get_page failed: {e}").into_bytes());
             ErrorCode::Parse

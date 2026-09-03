@@ -26,7 +26,7 @@ pub unsafe extern "C" fn tpt_pdf_document_load(
             std::slice::from_raw_parts(data, len)
         };
         match CorePdfDocument::load(slice) {
-            Ok(doc) => Ok(Box::into_raw(Box::new(DocumentInner(doc)) as *mut _ as *mut _) as *mut _),
+            Ok(doc) => Ok(Box::into_raw(Box::new(DocumentInner(doc))) as *mut PdfDocument),
             Err(e) => {
                 write_err(slot, format!("load failed: {e}").into_bytes());
                 Err(ErrorCode::Parse)

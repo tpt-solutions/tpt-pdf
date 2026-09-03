@@ -79,22 +79,108 @@ impl PdfAValidator {
 
     fn set_pdf_a_version(
         &self,
-        _doc: &mut PdfDocument,
+        doc: &mut PdfDocument,
         conformance: &PdfAConformance,
     ) -> crate::PdfResult<()> {
         let part = match conformance {
-            PdfAConformance::PdfA1B | PdfAConformance::PdfA1A => "1",
-            PdfAConformance::PdfA2B | PdfAConformance::PdfA2A => "2",
-            PdfAConformance::PdfA3B | PdfAConformance::PdfA3A => "3",
+            PdfAConformance::PdfA1B | PdfAConformance::PdfA1A => 1,
+            PdfAConformance::PdfA2B | PdfAConformance::PdfA2A => 2,
+            PdfAConformance::PdfA3B | PdfAConformance::PdfA3A => 3,
         };
         let level = match conformance {
             PdfAConformance::PdfA1B | PdfAConformance::PdfA2B | PdfAConformance::PdfA3B => "B",
             _ => "A",
         };
-        let _ = part;
-        let _ = level;
+        let inner = doc
+            .inner
+            .as_mut()
+            .ok_or_else(|| crate::PdfError::Generation("no inner document".into()))?;
+        let catalog_obj_id = find_catalog_id(inner)?;
+        // Inject (or replace) the `pdfaid` XMP identifier in the Metadata
+        // stream. PDF/A verifiers look for these fields verbatim in the
+        // XMP packet: `pdfaid:part` and `pdfaid:conformance`.
+        let meta_ref = inner
+            .objects
+            .get(&catalog_obj_id)
+            .and_then(|o| {
+                if let Object::Dictionary(d) = o {
+                    d.get(b"Metadata").ok().and_then(|m| m.as_reference().ok())
+                } else {
+                    None
+                }
+            })
+            .ok_or_else(|| crate::PdfError::Generation("Metadata stream not registered".into()))?;
+        if let Some(Object::Stream(s)) = inner.objects.get_mut(&meta_ref) {
+            let xml = std::str::from_utf8(&s.content).unwrap_or("").to_string();
+            let updated = inject_pdfaid_xmp(&xml, part, level);
+            s.content = updated.into_bytes();
+        }
         Ok(())
     }
+}
+
+/// Inject (or replace) `<pdfaid:part>` and `<pdfaid:conformance>` elements
+/// inside an XMP packet. Adds the `pdfaid` namespace if absent.
+fn inject_pdfaid_xmp(xml: &str, part: u32, conformance: &str) -> String {
+    let pdfaid_ns = r#" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/""#;
+    let mut out = xml.to_string();
+    if !out.contains("xmlns:pdfaid=") {
+        // Insert the namespace declaration on the root <x:xmpmeta> tag.
+        if let Some(idx) = out.find("<x:xmpmeta") {
+            if let Some(close) = out[idx..].find('>') {
+                let insert_pos = idx + close;
+                out.insert_str(insert_pos, pdfaid_ns);
+            }
+        }
+    }
+    let part_tag = format!(r#"<pdfaid:part>{}</pdfaid:part>"#, part);
+    let conf_tag = format!(r#"<pdfaid:conformance>{}</pdfaid:conformance>"#, conformance);
+    // Replace existing tags if present; otherwise insert before </x:xmpmeta>.
+    out = replace_or_insert_tag(&out, "pdfaid:part", &part_tag);
+    out = replace_or_insert_tag(&out, "pdfaid:conformance", &conf_tag);
+    out
+}
+
+/// Inject (or replace) `<pdfuaid:part>` element inside an XMP packet for
+/// PDF/UA tagging. Adds the `pdfuaid` namespace if absent.
+fn inject_pdfuaid_xmp(xml: &str) -> String {
+    let pdfuaid_ns = r#" xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/""#;
+    let mut out = xml.to_string();
+    if !out.contains("xmlns:pdfuaid=") {
+        if let Some(idx) = out.find("<x:xmpmeta") {
+            if let Some(close) = out[idx..].find('>') {
+                let insert_pos = idx + close;
+                out.insert_str(insert_pos, pdfuaid_ns);
+            }
+        }
+    }
+    out = replace_or_insert_tag(&out, "pdfuaid:part", "<pdfuaid:part>1</pdfuaid:part>");
+    out
+}
+
+fn replace_or_insert_tag(xml: &str, name: &str, replacement: &str) -> String {
+    let open = format!("<{}>", name);
+    let close = format!("</{}>", name);
+    if let Some(start) = xml.find(&open) {
+        if let Some(end_rel) = xml[start..].find(&close) {
+            let end = start + end_rel + close.len();
+            let mut out = String::with_capacity(xml.len());
+            out.push_str(&xml[..start]);
+            out.push_str(replacement);
+            out.push_str(&xml[end..]);
+            return out;
+        }
+    }
+    // Insert before </x:xmpmeta> if not present.
+    if let Some(idx) = xml.find("</x:xmpmeta>") {
+        let mut out = String::with_capacity(xml.len() + replacement.len() + 1);
+        out.push_str(&xml[..idx]);
+        out.push_str(replacement);
+        out.push('\n');
+        out.push_str(&xml[idx..]);
+        return out;
+    }
+    format!("{}{}", xml, replacement)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,7 +260,42 @@ impl PdfUAValidator {
         Ok(report)
     }
 
-    pub fn make_accessible(&self, _doc: &mut PdfDocument) -> crate::PdfResult<()> {
+    pub fn make_accessible(&self, doc: &mut PdfDocument) -> crate::PdfResult<()> {
+        // Ensure an XMP metadata stream exists; reuse the PdfA helper which
+        // creates the same minimal xpacket + x:xmpmeta shell.
+        PdfAValidator::new().ensure_xmp_metadata(doc)?;
+        let inner = doc
+            .inner
+            .as_mut()
+            .ok_or_else(|| crate::PdfError::Generation("no inner document".into()))?;
+        let catalog_obj_id = find_catalog_id(inner)?;
+        // Add MarkInfo /Marked true to the catalog.
+        if let Some(Object::Dictionary(d)) = inner.objects.get_mut(&catalog_obj_id) {
+            if !d.has(b"MarkInfo") {
+                let mut mi = lopdf::Dictionary::new();
+                mi.set(b"Marked", Object::Boolean(true));
+                d.set(b"MarkInfo", Object::Dictionary(mi));
+            }
+        }
+        // Inject pdfuaid:part into the metadata stream so verifiers can see
+        // the UA identifier.
+        let meta_ref = inner
+            .objects
+            .get(&catalog_obj_id)
+            .and_then(|o| {
+                if let Object::Dictionary(d) = o {
+                    d.get(b"Metadata").ok().and_then(|m| m.as_reference().ok())
+                } else {
+                    None
+                }
+            });
+        if let Some(meta_ref) = meta_ref {
+            if let Some(Object::Stream(s)) = inner.objects.get_mut(&meta_ref) {
+                let xml = std::str::from_utf8(&s.content).unwrap_or("").to_string();
+                let updated = inject_pdfuaid_xmp(&xml);
+                s.content = updated.into_bytes();
+            }
+        }
         Ok(())
     }
 }
@@ -203,6 +324,28 @@ fn check_xmp_metadata(inner: &Document, report: &mut ValidationReport) {
             "W_PDFA_NO_XMP",
             "document has no XMP metadata stream (PDF/A requires one)",
         );
+        return;
+    }
+    // Inspect the metadata stream for pdfaid part/conformance.
+    let meta_ref = match catalog.get(b"Metadata") {
+        Ok(m) => m,
+        Err(_) => return,
+    };
+    let meta_id = match meta_ref.as_reference() {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    let meta_obj = match inner.objects.get(&meta_id) {
+        Some(o) => o,
+        None => return,
+    };
+    if let Object::Stream(s) = meta_obj {
+        if !s.content.windows(7).any(|w| w == b"pdfaid") {
+            report.add_warning(
+                "W_PDFA_NO_PDFAID",
+                "XMP metadata lacks pdfaid part/conformance (run `make_compliant`)",
+            );
+        }
     }
 }
 

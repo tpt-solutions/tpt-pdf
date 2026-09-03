@@ -351,40 +351,4 @@ mod tests {
         };
         assert!(embed_true_type(&mut doc, &mut next_id, &program).is_err());
     }
-
-    #[test]
-    fn debug_hex_string_format() {
-        let mut doc = lopdf::Document::with_version("1.7");
-        let placeholder = vec![0x30u8; 16384];
-        let mut dict = Dictionary::new();
-        dict.set(b"Type", Object::Name(b"Sig".to_vec()));
-        dict.set(b"Contents", Object::String(placeholder, lopdf::StringFormat::Hexadecimal));
-        dict.set(
-            b"ByteRange",
-            Object::Array(vec![
-                Object::Integer(0),
-                Object::Integer(0),
-                Object::Integer(0),
-                Object::Integer(0),
-            ]),
-        );
-        let id = (1u32, 0u16);
-        doc.objects.insert(id, Object::Dictionary(dict));
-        let mut buf = Vec::new();
-        doc.save_to(&mut buf).unwrap();
-        let s = String::from_utf8_lossy(&buf);
-        eprintln!("---LOPDF OUTPUT ({} bytes)---", buf.len());
-        // Find /Contents and print next 200 bytes
-        if let Some(idx) = s.find("/Contents") {
-            eprintln!("Contents context (first 200): {:?}", &s[idx..idx.saturating_add(200)]);
-            eprintln!("After /Contents len: {:?}", &s[idx + "/Contents".len()..idx + "/Contents".len() + 50]);
-        }
-        // Look for first '>' after /Contents
-        if let Some(idx) = s.find("/Contents") {
-            if let Some(close) = s[idx..].find('>') {
-                eprintln!("Length of hex string: {}", close);
-            }
-        }
-        eprintln!("---END---");
-    }
 }

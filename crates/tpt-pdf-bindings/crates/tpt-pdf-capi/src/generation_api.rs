@@ -7,15 +7,17 @@ use tpt_pdf_generation::{
 };
 
 use crate::error::ErrorCode;
-use crate::{run_ffi, write_err, PdfBuilder, PdfDocument};
+use crate::{run_ffi, write_err, BuilderInner, DocumentInner, PageBuilderInner, PdfBuilder, PdfDocument, PdfPageBuilder};
 
 /// Create a new, empty document builder. Free with
 /// [`crate::tpt_pdf_builder_free`] or finalize with
 /// [`tpt_pdf_builder_build`].
 #[no_mangle]
 pub extern "C" fn tpt_pdf_builder_new() -> *mut PdfBuilder {
-    run_ffi(|_slot| Ok(Box::into_raw(Box::new(PdfBuilder(GenPdfBuilder::new()))) as *mut _))
-        .unwrap_or(std::ptr::null_mut())
+    run_ffi(|_slot| {
+        Ok(Box::into_raw(Box::new(BuilderInner(GenPdfBuilder::new()))) as *mut PdfBuilder)
+    })
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Seal a builder into a `PdfDocument*`. The builder is **always
@@ -32,9 +34,9 @@ pub unsafe extern "C" fn tpt_pdf_builder_build(builder: *mut PdfBuilder) -> *mut
             write_err(slot, b"null builder".to_vec());
             return Err(ErrorCode::InvalidArgument);
         }
-        let builder = Box::from_raw(builder);
-        match builder.0.build() {
-            Ok(doc) => Ok(Box::into_raw(Box::new(PdfDocument(doc))) as *mut _),
+        let inner = Box::from_raw(builder as *mut BuilderInner);
+        match inner.0.build() {
+            Ok(doc) => Ok(Box::into_raw(Box::new(DocumentInner(doc))) as *mut PdfDocument),
             Err(e) => {
                 write_err(slot, format!("build failed: {e}").into_bytes());
                 Err(ErrorCode::Generation)
@@ -48,13 +50,10 @@ pub unsafe extern "C" fn tpt_pdf_builder_build(builder: *mut PdfBuilder) -> *mut
 // Page builder handles (they live only until the next add_page call)
 // -------------------------------------------------------------------------
 
-#[repr(C)]
-pub struct PdfPageBuilder(GenPageBuilder);
-
 #[no_mangle]
 pub extern "C" fn tpt_pdf_page_builder_new() -> *mut PdfPageBuilder {
     run_ffi(|_slot| {
-        Ok(Box::into_raw(Box::new(PdfPageBuilder(GenPageBuilder::new()))) as *mut _)
+        Ok(Box::into_raw(Box::new(PageBuilderInner(GenPageBuilder::new()))) as *mut PdfPageBuilder)
     })
     .unwrap_or(std::ptr::null_mut())
 }
@@ -62,7 +61,7 @@ pub extern "C" fn tpt_pdf_page_builder_new() -> *mut PdfPageBuilder {
 #[no_mangle]
 pub unsafe extern "C" fn tpt_pdf_page_builder_free(p: *mut PdfPageBuilder) {
     if !p.is_null() {
-        drop(Box::from_raw(p));
+        drop(Box::from_raw(p as *mut PageBuilderInner));
     }
 }
 
@@ -71,7 +70,7 @@ pub unsafe extern "C" fn tpt_pdf_page_builder_set_size_letter(p: *mut PdfPageBui
     if p.is_null() {
         return;
     }
-    let pb = &mut (*p).0;
+    let pb = &mut (*(p as *mut PageBuilderInner)).0;
     pb.size = PageDimension::Letter;
 }
 
@@ -80,7 +79,7 @@ pub unsafe extern "C" fn tpt_pdf_page_builder_set_size_a4(p: *mut PdfPageBuilder
     if p.is_null() {
         return;
     }
-    let pb = &mut (*p).0;
+    let pb = &mut (*(p as *mut PageBuilderInner)).0;
     pb.size = PageDimension::A4;
 }
 
@@ -118,7 +117,7 @@ pub unsafe extern "C" fn tpt_pdf_page_builder_add_text(
             italic: false,
             underline: false,
         };
-        (*p).0.content.push(ContentElement::Text {
+        (*(p as *mut PageBuilderInner)).0.content.push(ContentElement::Text {
             text: text.to_string(),
             style,
             position: Point { x, y },
@@ -161,7 +160,7 @@ pub unsafe extern "C" fn tpt_pdf_page_builder_add_rect(
         } else {
             None
         };
-        (*p).0.content.push(ContentElement::Rectangle {
+        (*(p as *mut PageBuilderInner)).0.content.push(ContentElement::Rectangle {
             rect: tpt_pdf_core::object::Rect::new(x1, y1, x2, y2),
             style: ShapeStyle {
                 fill,
@@ -192,7 +191,7 @@ pub unsafe extern "C" fn tpt_pdf_page_builder_add_line(
             write_err(slot, b"null page".to_vec());
             return Err(ErrorCode::InvalidArgument);
         }
-        (*p).0.content.push(ContentElement::Line {
+        (*(p as *mut PageBuilderInner)).0.content.push(ContentElement::Line {
             start: Point { x: x1, y: y1 },
             end: Point { x: x2, y: y2 },
             style: LineStyle {
@@ -234,7 +233,7 @@ pub unsafe extern "C" fn tpt_pdf_page_builder_add_image(
         }
         let slice = std::slice::from_raw_parts(rgba, rgba_len);
         let data = ImageData::from_rgba(width, height, slice.to_vec());
-        (*p).0.content.push(ContentElement::Image {
+        (*(p as *mut PageBuilderInner)).0.content.push(ContentElement::Image {
             image: data,
             position: Point { x, y },
             width: draw_width,
@@ -267,8 +266,8 @@ pub unsafe extern "C" fn tpt_pdf_builder_add_page(
         // responsible for ensuring the page has at least one element before
         // invoking this; otherwise the underlying `PdfBuilder::build`
         // returns an error and the builder is left intact (not consumed).
-        let page_box = Box::from_raw(page);
-        (*builder).0.add_page(page_box.0);
+        let page_box = Box::from_raw(page as *mut PageBuilderInner);
+        (*(builder as *mut BuilderInner)).0.add_page(page_box.0);
         Ok(0)
     })
     .map(|_| 0)
@@ -299,7 +298,7 @@ pub unsafe extern "C" fn tpt_pdf_builder_set_metadata(
             let s = std::slice::from_raw_parts(author, author_len);
             meta.author = Some(String::from_utf8_lossy(s).into_owned());
         }
-        (*builder).0.set_metadata(meta);
+        (*(builder as *mut BuilderInner)).0.set_metadata(meta);
         Ok(0)
     })
     .map(|_| 0)

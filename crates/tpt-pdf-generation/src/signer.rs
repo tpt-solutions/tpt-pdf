@@ -213,11 +213,6 @@ impl DigitalSigner {
         // `br_pos + "/ByteRange".len()`.
         let br_ints_start = br_pos + b"/ByteRange".len();
 
-        let range1_end = contents_start;
-        let range2_start = contents_end + 1; // after '>'
-        let total_len = pdf_bytes.len();
-        let range2_len = total_len - range2_start;
-
         // Compute the SHA-256 over the file with the Contents slot zeroed out
         // (the ByteRange slots still hold zeros at this point).
         let mut hasher = Sha256::new();
@@ -272,12 +267,7 @@ impl DigitalSigner {
         let mut hasher = Sha256::new();
         hasher.update(&hashed[..contents_start]);
         hasher.update(&hashed[contents_end + 1..]);
-        let digest = hasher.finalize();
-        // Patch ByteRange integers. The slot is 9 chars per integer
-        // ("000000000 ") — we found the marker as "/ByteRange [0 0 0 0]"
-        // (15 bytes: "[0 0 0 0]" — each int+space is 2 bytes except the last
-        // which has no trailing space). Format them as fixed-width decimal.
-        let _ = contents_total_len;
+        let _digest = hasher.finalize();
 
         // Re-load as a new inner document so the caller keeps using PdfDocument.
         let new_doc = lopdf::Document::load_mem(&final_bytes)
@@ -392,6 +382,7 @@ pub struct PrivateKey {
     pub der: Vec<u8>,
 }
 
+#[allow(dead_code)]
 fn hex_digit(nibble: u8) -> u8 {
     match nibble & 0x0F {
         0..=9 => b'0' + nibble,

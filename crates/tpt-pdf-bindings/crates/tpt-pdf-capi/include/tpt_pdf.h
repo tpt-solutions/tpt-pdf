@@ -16,21 +16,25 @@
 #include <stdlib.h>
 
 /*
- A document builder. Free with [`tpt_pdf_builder_free`] or seal into a
- `PdfDocument` via [`tpt_pdf_builder_build`].
- */
-typedef struct TptPdfPdfBuilder TptPdfPdfBuilder;
-
-/*
  An in-memory PDF document. Returned by every load / build entry point and
  owned by the C caller; free with [`tpt_pdf_document_free`].
 
  Opaque to C — accessed only through the `extern "C"` functions in this
- crate. The Rust representation is `Box<DocumentInner>` allocated by this
- crate and cast to `*mut PdfDocument` for the FFI; the C side never
- dereferences the pointer (only passes it back).
+ crate. The Rust representation is `Box<DocumentInner>` cast to
+ `*mut PdfDocument` for the FFI; the C side never dereferences the
+ pointer (only passes it back).
  */
-typedef struct TptPdfPdfDocument TptPdfPdfDocument;
+typedef struct TptPdfPdfDocument {
+    uint8_t _private[0];
+} TptPdfPdfDocument;
+
+/*
+ A document builder. Free with [`tpt_pdf_builder_free`] or seal into a
+ `PdfDocument` via [`tpt_pdf_builder_build`].
+ */
+typedef struct TptPdfPdfBuilder {
+    uint8_t _private[0];
+} TptPdfPdfBuilder;
 
 /*
  A rasterized RGBA8 bitmap (top-to-bottom, row-major). The fields
@@ -55,8 +59,13 @@ typedef struct TptPdfRect {
     double y2;
 } TptPdfRect;
 
+/*
+ A mid-construction page (text/line/rect/image/table elements). Free
+ with [`tpt_pdf_page_builder_free`] or attach to a `PdfBuilder` via
+ [`tpt_pdf_builder_add_page`].
+ */
 typedef struct TptPdfPdfPageBuilder {
-    TptPdfGenPageBuilder _0;
+    uint8_t _private[0];
 } TptPdfPdfPageBuilder;
 
 /*

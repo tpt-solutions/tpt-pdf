@@ -317,20 +317,116 @@ fn add_embedded_ttf_via_subsetter() {
 }
 
 #[test]
+fn pdf_a_make_compliant_sets_pdfaid() {
+    let mut builder = PdfBuilder::new();
+    let page = PageBuilder::new().text("x", black_text(12.0));
+    builder.add_page(page);
+    let mut doc = builder.build().expect("build");
+    PdfAValidator::new()
+        .make_compliant(&mut doc, PdfAConformance::PdfA2B)
+        .expect("make_compliant");
+    let inner = doc.inner.as_ref().expect("inner");
+    // Find the metadata stream and confirm it has the pdfaid XMP identifier.
+    let mut found_pdfaid_part = false;
+    let mut found_pdfaid_conformance = false;
+    for (_id, obj) in inner.objects.iter() {
+        if let Object::Stream(s) = obj {
+            if let Ok(name) = s.dict.get(b"Subtype") {
+                if let Ok(name) = name.as_name() {
+                    if name == b"XML" {
+                        let text = String::from_utf8_lossy(&s.content);
+                        if text.contains("<pdfaid:part>2</pdfaid:part>") {
+                            found_pdfaid_part = true;
+                        }
+                        if text.contains("<pdfaid:conformance>B</pdfaid:conformance>") {
+                            found_pdfaid_conformance = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(found_pdfaid_part, "pdfaid:part=2 not in XMP metadata");
+    assert!(found_pdfaid_conformance, "pdfaid:conformance=B not in XMP metadata");
+}
+
+#[test]
+fn pdf_a_validator_warns_when_pdfaid_missing() {
+    let mut builder = PdfBuilder::new();
+    let page = PageBuilder::new().text("x", black_text(12.0));
+    builder.add_page(page);
+    // Make_compliant then drop the pdfaid part to simulate a PDF/A-1
+    // document missing the version info.
+    let mut doc = builder.build().expect("build");
+    PdfAValidator::new()
+        .make_compliant(&mut doc, PdfAConformance::PdfA1B)
+        .expect("make_compliant");
+    let inner = doc.inner.as_mut().expect("inner");
+    let catalog_id = match inner.trailer.get(b"Root") {
+        Ok(o) => o.as_reference().expect("root ref"),
+        Err(_) => panic!("no root"),
+    };
+    let meta_ref = match inner.objects.get(&catalog_id) {
+        Some(Object::Dictionary(d)) => d.get(b"Metadata").ok().and_then(|m| m.as_reference().ok()).expect("metadata ref"),
+        _ => panic!("catalog not a dict"),
+    };
+    if let Some(Object::Stream(s)) = inner.objects.get_mut(&meta_ref) {
+        s.content = s
+            .content
+            .windows(7)
+            .filter(|w| *w != b"pdfaid")
+            .flat_map(|w| w.iter().copied())
+            .collect();
+    }
+    let report = PdfAValidator::new()
+        .validate(&doc, PdfAConformance::PdfA1B)
+        .expect("validate");
+    assert!(
+        report.warnings.iter().any(|w| w.code == "W_PDFA_NO_PDFAID"),
+        "expected W_PDFA_NO_PDFAID warning, got {:?}",
+        report.warnings
+    );
+}
+
+#[test]
+fn pdf_ua_make_accessible_adds_markinfo_and_pdfuaid() {
+    let mut builder = PdfBuilder::new();
+    let page = PageBuilder::new().text("x", black_text(12.0));
+    builder.add_page(page);
+    let mut doc = builder.build().expect("build");
+    PdfUAValidator::new().make_accessible(&mut doc).expect("make_accessible");
+
+    let inner = doc.inner.as_ref().expect("inner");
+    let mut found_markinfo = false;
+    let mut found_pdfuaid = false;
+    for (_id, obj) in inner.objects.iter() {
+        if let Object::Dictionary(d) = obj {
+            if d.has(b"MarkInfo") {
+                found_markinfo = true;
+            }
+        }
+        if let Object::Stream(s) = obj {
+            if let Ok(name) = s.dict.get(b"Subtype") {
+                if let Ok(name) = name.as_name() {
+                    if name == b"XML" {
+                        if String::from_utf8_lossy(&s.content).contains("pdfuaid:part") {
+                            found_pdfuaid = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(found_markinfo, "MarkInfo not added to catalog");
+    assert!(found_pdfuaid, "pdfuaid:part not in XMP metadata");
+}
+
+#[test]
 fn sign_with_byte_range_injects_signature() {
     let mut builder = PdfBuilder::new();
     let page = PageBuilder::new().text("Hello", black_text(12.0));
     builder.add_page(page);
     let mut doc = builder.build().expect("build");
-
-    // Debug: dump the PDF before signing.
-    {
-        let mut inner = doc.inner.as_ref().unwrap().clone();
-        let mut buf = Vec::new();
-        inner.save_to(&mut buf).unwrap();
-        eprintln!("---PRE-SIGN PDF ({} bytes)---\n{}\n---END---", buf.len(), String::from_utf8_lossy(&buf));
-    }
-
     let signer = DigitalSigner::self_signed("Test").expect("signer");
     signer.sign_with_byte_range(&mut doc).expect("sign");
 
