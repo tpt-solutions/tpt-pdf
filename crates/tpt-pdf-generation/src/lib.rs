@@ -24,7 +24,10 @@ mod builder;
 mod compliance;
 mod embedder;
 mod font_program;
+pub mod preflight;
 mod signer;
+pub mod signatures;
+pub mod watermark;
 
 pub use builder::{
     Color, ContentElement, DocumentMetadata, ImageData, LineStyle, PageBuilder, PageDimension,
@@ -37,4 +40,7 @@ pub use compliance::{
 pub use embedder::{EmbeddedFont, FontEmbedder};
 pub use font_program::{embed_true_type, EmbeddedFontObjects, EmbeddedGlyph, FontProgram};
 pub use signer::{DigitalSigner, PrivateKey, SignatureStatus, X509Certificate};
+pub use signatures::{signature_status, SignatureReport};
+pub use preflight::{run_preflight, PreflightConfig, PreflightIssue, PreflightKind, PreflightReport};
+pub use watermark::{apply_bates_numbering, apply_text_watermark, Watermark};
 pub use tpt_pdf_core::{PdfError, PdfResult};

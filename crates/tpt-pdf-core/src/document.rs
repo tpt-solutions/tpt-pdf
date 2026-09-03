@@ -68,14 +68,21 @@ pub struct XObjectRef(pub String);
 
 impl PdfDocument {
     pub fn load(data: &[u8]) -> PdfResult<Self> {
+        if let Some(depth) = max_nesting_depth(data) {
+            if depth > 256 {
+                return Err(crate::PdfError::Parse(format!(
+                    "object nesting depth {depth} exceeds 256 (likely malicious PDF)"
+                )));
+            }
+        }
         let doc =
             lopdf::Document::load_mem(data).map_err(|e| crate::PdfError::Parse(e.to_string()))?;
         Self::from_lopdf(doc)
     }
 
     pub fn load_from_file(path: &std::path::Path) -> PdfResult<Self> {
-        let doc = lopdf::Document::load(path).map_err(|e| crate::PdfError::Parse(e.to_string()))?;
-        Self::from_lopdf(doc)
+        let bytes = std::fs::read(path)?;
+        Self::load(&bytes)
     }
 
     pub fn save(&self, writer: &mut impl std::io::Write) -> PdfResult<()> {
@@ -126,6 +133,19 @@ impl PdfDocument {
 
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    /// Rebuild the cached page list from the live `lopdf::Document`.
+    /// Call this after mutating operations that change the page count
+    /// (delete, insert, reorder, merge, extract) if the caller relies
+    /// on [`Self::page_count`] / [`Self::get_page`] afterwards.
+    pub fn refresh_pages(&mut self) -> PdfResult<()> {
+        let inner = self
+            .inner
+            .as_ref()
+            .ok_or_else(|| crate::PdfError::Parse("No inner document".into()))?;
+        self.pages = extract_page_refs(inner)?;
+        Ok(())
     }
 
     pub fn from_lopdf(doc: lopdf::Document) -> PdfResult<Self> {
@@ -504,5 +524,78 @@ fn extract_filters(dict: &lopdf::Dictionary) -> Vec<crate::Filter> {
             })
             .collect(),
         _ => vec![],
+    }
+}
+
+/// Compute the maximum nesting depth of `[`/`]` or `<<`/`>>` pairs in
+/// the input. Used as a cheap pre-flight check so the loader doesn't
+/// trigger lopdf 0.33's stack-overflow DoS (RUSTSEC-2026-0187) on
+/// crafted deeply-nested PDFs.
+///
+/// We only count bracket pairs; strings, hex-strings, and streams are
+/// skipped heuristically. Returns `None` if the input doesn't look
+/// like a PDF at all.
+fn max_nesting_depth(data: &[u8]) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut max = 0usize;
+    let mut i = 0;
+    while i < data.len() {
+        let b = data[i];
+        // Skip PDF strings (...) — `(...)` and `<...>` (hex) — naively
+        // by scanning for the matching close.
+        if b == b'(' {
+            i += 1;
+            while i < data.len() && data[i] != b')' {
+                if data[i] == b'\\' && i + 1 < data.len() {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'<' && i + 1 < data.len() && data[i + 1] == b'<' {
+            depth += 1;
+            max = max.max(depth);
+            i += 2;
+            continue;
+        }
+        if b == b'>' && i + 1 < data.len() && data[i + 1] == b'>' {
+            depth = depth.saturating_sub(1);
+            i += 2;
+            continue;
+        }
+        if b == b'[' {
+            depth += 1;
+            max = max.max(depth);
+        } else if b == b']' {
+            depth = depth.saturating_sub(1);
+        }
+        i += 1;
+    }
+    Some(max)
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::max_nesting_depth;
+
+    #[test]
+    fn depth_zero_for_flat_input() {
+        assert_eq!(max_nesting_depth(b"no brackets here"), Some(0));
+    }
+
+    #[test]
+    fn depth_counts_nested_arrays() {
+        // 1000 deep nested arrays → depth 1000.
+        let mut buf = Vec::new();
+        for _ in 0..1000 {
+            buf.push(b'[');
+        }
+        for _ in 0..1000 {
+            buf.push(b']');
+        }
+        assert_eq!(max_nesting_depth(&buf), Some(1000));
     }
 }

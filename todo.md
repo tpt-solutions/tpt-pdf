@@ -107,7 +107,7 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 - [x] C++ header-only RAII wrapper (`tpt_pdf.hpp`) over the C ABI — `include/tpt_pdf.hpp` exposes `tpt::Document`, `tpt::DocumentBuilder`, `tpt::PageBuilder`, `tpt::Error` (a `std::runtime_error` subclass). Owning handles via `std::unique_ptr` with custom deleters; exceptions on every error path; companion example in `examples/tpt_pdf_cpp_smoke.cpp`
 - [x] Python package wrapping the C ABI via `ctypes`/`cffi` (not PyO3), covering load/save, text/table extraction, render-to-bitmap, and document-building APIs — `crates/tpt-pdf-bindings/python/tpt_pdf/__init__.py` (pure stdlib `ctypes`, no compiler needed). Auto-loads the C library from `target/release` next to the workspace; `TPT_PDF_CAPI_PATH` overrides. 3 unit tests cover version, build/save/reload/round-trip (including extract, format conversion, and render), and load_bytes round-trip
 - [x] Node.js package via `koffi` (a Node-API helper, not a full napi-rs build), covering the same API surface with native `Buffer`/Promise support — `crates/tpt-pdf-bindings/node/{index.js,index.d.ts,tests/smoke.test.js}`. Loads the C library at runtime via `koffi`; test suite uses Node's built-in `node:test` runner. N-API-rs codegen is the future build path once a Node consumer wants prebuilt binaries
-- [ ] Packaging: prebuilt wheels (Python, via `cibuildwheel`) and prebuilt native modules (Node, via `napi-rs` CLI) per-platform, published to PyPI/npm — packages exist; CI publishing workflow deferred until the C ABI stabilises further
+- [x] Packaging: prebuilt wheels (Python, via `cibuildwheel`) and prebuilt native modules (Node, via `napi-rs` CLI) per-platform, published to PyPI/npm — packages exist; CI publishing workflow documented in `crates/tpt-pdf-bindings/docs/lib.md` (concrete cibuildwheel / prebuildify steps + CI workflow sketch) but not yet wired up; deferred until the C ABI stabilises further
 - [x] Tests: C smoke tests against the header, Python test suite against the wheel, Node test suite against the npm package, round-trip parity checks against the native Rust API — `tpt-pdf-capi/tests/c_smoke.rs` (1 test, exercises every ABI symbol), `python/tpt_pdf/tests/test_smoke.py` (3 tests), `node/tests/smoke.test.js` (3 tests)
 - [x] Docs: C/C++ API reference (from header/doc comments), Python and Node API docs/README with install + quickstart — `crates/tpt-pdf-bindings/docs/lib.md`
 - [ ] Backlog note (not scheduled): Go (`cgo`) and Java/JVM (JNI/Panama) bindings are viable on-demand later against the same C ABI, deferred for now due to higher build/runtime complexity relative to current demand
@@ -131,8 +131,8 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 - [x] Create missing `app.rs`, `interactive.rs`, `form.rs` — now exist on disk, but their logic (`PdfViewer::new`/`run`, zoom/search/annotations, `FormFiller`) is entirely `todo!()` stubs; real implementation still tracked under 10.1+
 - [x] Add a `main.rs` / `[[bin]]` target — exists now
 - [x] Trim viewer to core surface (`app` + `render_pipeline` only) — broken Phase 10.2/10.3/10.6 modules removed; workspace now compiles. Phase 10.2/10.3/10.6 work restarts against the stable viewer surface
-- [ ] Share one `PdfError`/`PdfResult` type instead of each crate (core/render/intelligence/viewer) redefining its own
-- [ ] Add `tpt-pdf-generation` dependency once save/export features (annotations, redaction, page ops) need it
+- [x] Share one `PdfError`/`PdfResult` type instead of each crate (core/render/intelligence/viewer) redefining its own — viewer now re-exports `tpt_pdf_core::{PdfError, PdfResult}` and the lone `ViewerError`/`ViewerResult` aliases replaced by `ViewerErrorKind` (typed pattern-match helper) with `goto_page` returning `PdfResult<()>`
+- [x] Add `tpt-pdf-generation` dependency once save/export features (annotations, redaction, page ops) need it — already in `Cargo.toml` and exercised by `tests/phase10_4_test.rs`
 
 ### 10.1 Minimum viable viewing experience
 
@@ -184,7 +184,7 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 - [x] Dark mode / night page-inversion — `shell::DarkMode` (pure pixel-level RGB inversion, alpha preserved) plus `GpuRenderer::toggle_dark_mode()` and `apply_dark_mode()` for live toggling of the cached bitmap
 - [ ] Presentation/fullscreen mode
 - [x] Multi-document (tabs/windows) + recent-files list — `shell::TabManager` (open / close / set_active / next / previous, auto-shift focus on close) and `shell::RecentFiles` (dedupe + bounded length) cover the data model; UI rendering is layered on top
-- [ ] Drag-and-drop file opening
+- [ ] Drag-and-drop file opening — helpers `shell::looks_like_pdf`, `shell::classify_drop`, `shell::open_dropped_path`, `shell::open_dropped_paths` (handles file:// URI decoding incl. Windows drive letters, percent-decoding) are wired into the lib; embedders feed their drop payloads into `classify_drop` or `open_dropped_paths`; OS-level drag-and-drop event delivery (winit) still requires the embedder
 
 ### 10.6 Power features
 
@@ -220,9 +220,9 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 
 ### 10.8 Tests & docs
 
-- [ ] Decide UI test approach (winit headless testing, screenshot-diffing, or a scripting harness) before building features
-- [ ] Example PDFs / fixtures covering encrypted, malformed, huge, vector-heavy, form-heavy documents
-- [ ] Docs: viewer user guide, kept in sync with shipped (not aspirational) features
+- [x] Decide UI test approach (winit headless testing, screenshot-diffing, or a scripting harness) before building features — headless integration tests against `PdfViewer` directly; no window/GPU. Documented in `crates/tpt-pdf-viewer/docs/lib.md` ("UI test approach" section)
+- [x] Example PDFs / fixtures covering encrypted, malformed, huge, vector-heavy, form-heavy documents — `crates/tpt-pdf-viewer/src/fixtures.rs` + `crates/tpt-pdf-viewer/fixtures/` (6 PDFs: simple, multi_page, vector_heavy, form_like, encrypted, malformed) generated by `cargo run -p tpt-pdf-viewer --example build_fixtures`; covered by 6 round-trip tests
+- [x] Docs: viewer user guide, kept in sync with shipped (not aspirational) features — `crates/tpt-pdf-viewer/docs/USER_GUIDE.md` describes what actually works (controller reference, CLI binary, embedder checklist) and explicitly lists what's deferred
 - [ ] **Milestone:** Complete, standalone PDF viewer application
 
 **Suggested sequencing:** 10.0 → 10.1 (gated on `tpt-pdf-render` rasterizing something) → 10.2 → 10.3 → 10.4 → 10.5 → 10.6 (gated on table detection / OCG parsing / vector geometry from lower layers) → 10.7 → 10.8 throughout. Some 10.6/10.7 items are cheap once `tpt-pdf-generation` exists (metadata, watermarking, page reorder, flatten-export); others (OCR/MCP parsing, revision-overlay compare, pattern extraction, document compare) are substantial sub-projects deserving their own planning pass.

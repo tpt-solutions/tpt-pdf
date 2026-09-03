@@ -75,37 +75,27 @@ impl Default for Viewport {
     }
 }
 
-/// Errors that the viewer can surface to the user.
-#[derive(Debug, Clone)]
-pub enum ViewerError {
-    /// The PDF failed to load or a page was unavailable.
-    Load(String),
+/// Viewer-specific errors that callers may want to pattern-match on.
+///
+/// The viewer re-uses the crate-wide [`PdfError`] for its result type;
+/// these variants are surfaced through [`PdfError::Viewer`] so a single
+/// error type flows across the whole stack. Pattern-match on
+/// `PdfError::Viewer(msg)` (a human-readable string) or, for typed
+/// checks, use the helpers below.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewerErrorKind {
     /// Page index out of range.
     PageOutOfRange { requested: usize, total: usize },
-    /// A user-visible rendering failure.
-    Render(String),
 }
 
-impl std::fmt::Display for ViewerError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl ViewerErrorKind {
+    /// Human-readable description of the error.
+    pub fn message(&self) -> String {
         match self {
-            ViewerError::Load(m) => write!(f, "load error: {m}"),
-            ViewerError::PageOutOfRange { requested, total } => {
-                write!(f, "page {requested} out of range (have {total})")
+            ViewerErrorKind::PageOutOfRange { requested, total } => {
+                format!("page {requested} out of range (have {total})")
             }
-            ViewerError::Render(m) => write!(f, "render error: {m}"),
         }
-    }
-}
-
-impl std::error::Error for ViewerError {}
-
-/// Result alias for viewer operations.
-pub type ViewerResult<T> = Result<T, ViewerError>;
-
-impl From<ViewerError> for PdfError {
-    fn from(e: ViewerError) -> PdfError {
-        PdfError::Viewer(e.to_string())
     }
 }
 
@@ -244,18 +234,17 @@ impl PdfViewer {
     }
 
     /// Move to a specific page (0-indexed). Returns an error if the page
-    /// is out of range.
-    pub fn goto_page(&mut self, page: usize) -> ViewerResult<()> {
+    /// is out of range. The error variant is `PdfError::Viewer` carrying
+    /// a [`ViewerErrorKind::PageOutOfRange`] description.
+    pub fn goto_page(&mut self, page: usize) -> PdfResult<()> {
         if page >= self.page_count() {
-            self.last_error = Some(format!(
-                "page {} out of range (have {})",
-                page,
-                self.page_count()
-            ));
-            return Err(ViewerError::PageOutOfRange {
+            let kind = ViewerErrorKind::PageOutOfRange {
                 requested: page,
                 total: self.page_count(),
-            });
+            };
+            let msg = kind.message();
+            self.last_error = Some(msg.clone());
+            return Err(PdfError::Viewer(msg));
         }
         self.current_page = page;
         self.viewport.x = 0.0;

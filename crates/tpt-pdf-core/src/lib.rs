@@ -38,7 +38,10 @@ pub mod compression;
 pub mod document;
 pub mod encryption;
 pub mod error;
+pub mod metadata;
 pub mod object;
+pub mod optimize;
+pub mod pages;
 pub mod xref;
 
 pub use compression::{decode_stream, encode_stream};
@@ -48,6 +51,12 @@ pub use encryption::{
     Encryption, EncryptionVersion,
 };
 pub use error::{PdfError, PdfResult};
+pub use metadata::{set_metadata, DocumentInfo, XmpPacket};
+pub use pages::{
+    delete_page, extract_page, insert_blank_page, merge, reorder_pages, rotate_page, PageSize,
+    Rotation,
+};
+pub use optimize::{recompress_streams, strip_unused_objects, SizeReport};
 pub use object::{
     Annotation, Color, ColorSpace, Dictionary, Filter, ObjRef, PagesRef, PdfObject, PdfString,
     PropertiesDict, Rect, Stream,

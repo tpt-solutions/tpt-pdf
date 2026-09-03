@@ -5,7 +5,7 @@ use tpt_pdf_core::PdfDocument;
 
 use crate::font_program::{embed_true_type, FontProgram};
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, Debug)]
 pub struct Color {
     pub r: f32,
     pub g: f32,

@@ -15,6 +15,7 @@
 
 pub mod annotations;
 pub mod app;
+pub mod fixtures;
 pub mod navigation;
 pub mod outlines;
 pub mod render_pipeline;
@@ -25,7 +26,8 @@ pub use annotations::{
     annotations, annotations_on_page, form_fields, Annotation, FormFieldKind, ShapeKind,
     TextMarkupKind,
 };
-pub use app::{DisplayMode, GpuRenderer, PdfViewer, RenderTargetSize, Viewport};
+pub use fixtures::{encrypted_with_password, form_like, load as load_fixture, malformed, multi_page, simple, vector_heavy, FIXTURE_NAMES};
+pub use app::{DisplayMode, GpuRenderer, PdfViewer, RenderTargetSize, ViewerErrorKind, Viewport};
 pub use navigation::{
     all_links, links_on_page, thumbnail_for_page, thumbnails, History, HistoryEntry, LinkTarget,
     PageLink, Thumbnail,
@@ -37,6 +39,8 @@ pub use render_pipeline::{
 };
 pub use search::{search, search_page, SearchController, SearchHit};
 pub use shell::{
-    apply_action, default_keymap, DarkMode, KeyAction, RecentFiles, Tab, TabManager,
+    apply_action, classify_drop, decode_file_uri, default_keymap, looks_like_pdf,
+    open_dropped_path, open_dropped_paths, DarkMode, DropKind, KeyAction, RecentFiles, Tab,
+    TabManager,
 };
 pub use tpt_pdf_core::{PdfError, PdfResult};

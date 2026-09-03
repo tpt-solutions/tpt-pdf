@@ -113,8 +113,121 @@ Errors are surfaced through a thread-local last-error slot
 `tpt::Error` / `tpt_pdf.Error` / `TptPdfError` exceptions in the
 language wrappers.
 
-## Packaging (future work)
+## Packaging (future work — CI publishing deferred until C ABI is stable)
 
-- **Python wheels**: `cibuildwheel` against `target/release/tpt_pdf_capi.{so,dll,dylib}` per platform.
-- **Node prebuilt binaries**: `prebuildify` or `node-pre-gyp` against the same shared library.
-- **Go (`cgo`) and Java/JVM (JNI/Panama)** backlogs are intentionally deferred — they share the same C ABI once the language bindings are stable.
+The package directories exist and run locally; what is **not** wired up
+is a CI workflow that builds prebuilt binaries and publishes them to
+PyPI / npm. This section captures the steps to do that, so the work is
+just "turn it on" once the C ABI stops churning.
+
+### Python wheels
+
+Build platform wheels locally with:
+
+```bash
+pipx run cibuildwheel \
+  --output-dir wheelhouse \
+  --config-file crates/tpt-pdf-bindings/python/pyproject.toml \
+  crates/tpt-pdf-bindings/python
+```
+
+Prerequisites on the build host:
+
+- `cibuildwheel` (or `pipx install cibuildwheel`).
+- A Rust toolchain stable enough to build the workspace; the wheel
+  build script invokes `cargo build -p tpt-pdf-capi --release`.
+- The shared library built once and placed in the wheel source tree,
+  OR a `pip`-installable `[project.scripts]` step that shells out to
+  `cargo` and writes the resulting `.so`/`.dll`/`.dylib` into the
+  wheel's `tpt_pdf/` data directory.
+
+The current `python/tpt_pdf/__init__.py` already auto-loads the C
+library from `target/release` or `$TPT_PDF_CAPI_PATH`. To publish a
+real wheel:
+
+1. Build the C ABI: `cargo build -p tpt-pdf-capi --release`.
+2. Copy `target/release/libtpt_pdf_capi.{so,dll,dylib}` into
+   `python/tpt_pdf/_native/`.
+3. Configure `pyproject.toml` to bundle that directory (via
+   `tool.setuptools.package-data` or `[tool.maturin]` if we ever move
+   to maturin — pure ctypes keeps things simple).
+4. Run `cibuildwheel` for each platform (`--platform linux`, `macos`,
+   `windows`).
+5. Upload with `twine upload wheelhouse/*.whl`.
+
+### Node prebuilt binaries
+
+Today the Node wrapper ships source + `koffi` as a runtime dependency,
+so it builds on the consumer's machine. To ship prebuilt `.node`
+binaries:
+
+1. Build the C ABI per platform: `cargo build -p tpt-pdf-capi --release`.
+2. Use `prebuildify` (or `napi-rs` codegen if the wrapper graduates
+   from `koffi` to a full napi-rs build):
+
+   ```bash
+   npx prebuildify --runtime napi \
+     --target 18 20 22 \
+     --strip \
+     -a target/release/tpt_pdf_capi.node \
+     -o node/prebuilds
+   ```
+
+3. `npm publish` after committing the prebuilds.
+
+### CI workflow sketch
+
+```yaml
+# .github/workflows/publish-bindings.yml (sketch, not yet wired up)
+name: publish bindings
+on:
+  push:
+    tags: ['v*']
+jobs:
+  python-wheels:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build -p tpt-pdf-capi --release
+      - run: pipx run cibuildwheel --output-dir wheelhouse
+      - uses: pypa/gh-action-pypi-publish@release
+        with:
+          packages-dir: wheelhouse
+  node-prebuilds:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          registry-url: https://registry.npmjs.org
+      - run: cargo build -p tpt-pdf-capi --release
+      - run: npx prebuildify
+      - run: npm ci && npm test
+      - run: npm publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+```
+
+### Why this is deferred
+
+The C ABI (`tpt-pdf-capi`) is still adding functions as the underlying
+crates evolve. Each ABI change breaks every wheel and prebuild on
+every platform. Publishing real artifacts now means a high
+churn-to-user ratio and a real risk of pinning a broken ABI. The plan
+is to ship from source (`cargo install tpt-pdf-cli`, `pip install`
+from sdist, `npm install` with `koffi`) until the surface stabilises
+to the point that new functions are rare.
+
+### Deferred backlogs (not scheduled)
+
+- **Go (`cgo`)** bindings over the same C ABI; deferred for higher
+  build-tool complexity vs. current demand.
+- **Java/JVM (JNI / Panama)** bindings; same reasoning.
