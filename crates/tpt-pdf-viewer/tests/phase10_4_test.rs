@@ -16,8 +16,8 @@ use tpt_pdf_core::PdfDocument;
 use tpt_pdf_generation::{PageBuilder, PdfBuilder};
 use tpt_pdf_render::target::Bitmap;
 use tpt_pdf_viewer::{
-    CacheStats, JobPriority, PageCache, Prefetcher, RenderConfig, RenderPool, TileGrid, TileSpec,
-    render_tile,
+    render_tile, CacheStats, JobPriority, PageCache, Prefetcher, RenderConfig, RenderPool,
+    TileGrid, TileSpec,
 };
 
 fn make_doc(pages: usize) -> Arc<PdfDocument> {
@@ -63,10 +63,8 @@ fn tile_grid_viewport_filters_correctly() {
     let visible = g.tiles_in((300, 200, 400, 300));
     assert!(!visible.is_empty());
     for t in &visible {
-        let overlaps = t.x < 300 + 400
-            && t.x + t.width > 300
-            && t.y < 200 + 300
-            && t.y + t.height > 200;
+        let overlaps =
+            t.x < 300 + 400 && t.x + t.width > 300 && t.y < 200 + 300 && t.y + t.height > 200;
         assert!(overlaps, "tile {t:?} does not overlap viewport");
     }
 }
@@ -347,7 +345,17 @@ fn render_pool_tile_submission_works() {
     );
     // Page 1 from a default PageBuilder is letter-ish; just submit a tile
     // covering the upper-left quadrant and verify the worker completes it.
-    let id = pool.submit_tile(1, 72.0, TileSpec { x: 0, y: 0, width: 64, height: 64 }, JobPriority::User);
+    let id = pool.submit_tile(
+        1,
+        72.0,
+        TileSpec {
+            x: 0,
+            y: 0,
+            width: 64,
+            height: 64,
+        },
+        JobPriority::User,
+    );
     let done = pool.wait_for_completion(Duration::from_secs(5));
     assert_eq!(done.len(), 1);
     assert_eq!(done[0].request.request_id, id);

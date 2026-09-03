@@ -26,6 +26,8 @@ use tpt_pdf_core::{Page, PdfDocument, PdfError, PdfResult};
 use tpt_pdf_render::page::PageRenderer;
 use tpt_pdf_render::target::Bitmap;
 
+use crate::editing::{EditingOverlay, FormFiller, PresentationMode, TextSelection};
+use crate::measurement::{MeasurementController, MeasurementKind};
 use crate::render_pipeline::{JobPriority, RenderConfig, RenderPool, RenderedPage};
 
 /// Display mode for the viewer.
@@ -172,19 +174,18 @@ impl GpuRenderer {
             return;
         }
         if let Some(bmp) = self.last_bitmap.as_mut() {
-            bmp.data
-                .chunks_exact_mut(4)
-                .for_each(|px| {
-                    px[0] = 255 - px[0];
-                    px[1] = 255 - px[1];
-                    px[2] = 255 - px[2];
-                });
+            bmp.data.chunks_exact_mut(4).for_each(|px| {
+                px[0] = 255 - px[0];
+                px[1] = 255 - px[1];
+                px[2] = 255 - px[2];
+            });
         }
     }
 }
 
 /// The MVP viewer. Owns the loaded document, the render pool, the
-/// viewport state, and the display surface.
+/// viewport state, the display surface, and the in-memory editing
+/// overlay (annotations, ink, form values, presentation state).
 pub struct PdfViewer {
     document: Arc<PdfDocument>,
     pool: RenderPool,
@@ -194,6 +195,9 @@ pub struct PdfViewer {
     target: RenderTargetSize,
     renderer: GpuRenderer,
     last_error: Option<String>,
+    overlay: EditingOverlay,
+    presentation: PresentationMode,
+    measurement: MeasurementController,
 }
 
 impl PdfViewer {
@@ -211,6 +215,8 @@ impl PdfViewer {
         }
         let doc = Arc::new(document);
         let pool = RenderPool::new(doc.clone(), &config);
+        let page_count = doc.page_count();
+        let presentation = PresentationMode::new(page_count);
         Ok(Self {
             document: doc,
             pool,
@@ -220,6 +226,9 @@ impl PdfViewer {
             target: RenderTargetSize::default(),
             renderer: GpuRenderer::new(800, 600),
             last_error: None,
+            overlay: EditingOverlay::new(),
+            presentation,
+            measurement: MeasurementController::new(),
         })
     }
 
@@ -455,6 +464,154 @@ impl PdfViewer {
     pub fn shutdown(&mut self) {
         // RenderPool shuts down when its Drop fires; we currently have
         // no explicit cancel API exposed, so this is a no-op stub.
+    }
+
+    // ============================================================
+    // Phase 10.3 — in-memory editing surface
+    // ============================================================
+
+    pub fn overlay(&self) -> &EditingOverlay {
+        &self.overlay
+    }
+
+    pub fn overlay_mut(&mut self) -> &mut EditingOverlay {
+        &mut self.overlay
+    }
+
+    /// Apply a [`FormFiller`] against the loaded document's widgets.
+    /// The values are kept in memory; write-back into the PDF on disk
+    /// is a later phase. Returns the number of widgets that had a value
+    /// in the filler.
+    pub fn apply_form_filler(&mut self, filler: &FormFiller) -> usize {
+        let values = filler.clone().into_values();
+        for (name, value) in &values {
+            self.overlay.set_form_value(name.clone(), value.clone());
+        }
+        crate::editing::fill_form(&self.document, filler)
+    }
+
+    /// Build a per-page text selection (Phase 10.3 — copy-to-clipboard
+    /// building block). `drag_rect` is in PDF user space, in points,
+    /// origin bottom-left.
+    pub fn select_text(
+        &self,
+        page_1_indexed: usize,
+        drag_rect: [f64; 4],
+    ) -> PdfResult<TextSelection> {
+        crate::editing::select_text_on_page(&self.document, page_1_indexed, drag_rect)
+    }
+
+    /// Presentation / fullscreen mode shell. Phase 10.5 polish — the
+    /// embedder drives the actual window fullscreen transition; the
+    /// viewer just owns the page-walk state.
+    pub fn enter_presentation(&mut self) {
+        self.presentation.enter();
+        self.overlay.enter_presentation();
+    }
+
+    pub fn exit_presentation(&mut self) {
+        self.presentation.exit();
+        self.overlay.exit_presentation();
+    }
+
+    pub fn is_presentation_active(&self) -> bool {
+        self.presentation.is_active()
+    }
+
+    pub fn presentation_set_loop(&mut self, yes: bool) {
+        self.presentation.set_loop(yes);
+        self.overlay.set_presentation_loop(yes);
+    }
+
+    pub fn presentation_next(&mut self) -> bool {
+        if self.presentation.next() {
+            let page = self.presentation.current_page();
+            let _ = self.goto_page(page.saturating_sub(1));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn presentation_previous(&mut self) -> bool {
+        if self.presentation.previous() {
+            let page = self.presentation.current_page();
+            let _ = self.goto_page(page.saturating_sub(1));
+            true
+        } else {
+            false
+        }
+    }
+
+    // ============================================================
+    // Phase 10.6 — measurement tool
+    // ============================================================
+
+    /// Borrow the measurement controller (read-only).
+    pub fn measurement(&self) -> &MeasurementController {
+        &self.measurement
+    }
+
+    /// Borrow the measurement controller mutably.
+    pub fn measurement_mut(&mut self) -> &mut MeasurementController {
+        &mut self.measurement
+    }
+
+    /// Pick what kind of measurement to start on the next click
+    /// (segment / polyline / polygon / area).
+    pub fn set_measurement_kind(&mut self, kind: MeasurementKind) {
+        self.measurement.set_kind(kind);
+    }
+
+    pub fn measurement_kind(&self) -> MeasurementKind {
+        self.measurement.kind()
+    }
+
+    /// Record one click in PDF user space (origin bottom-left, points).
+    /// Returns `Some(new_index)` when a measurement commits on this
+    /// click (two-point segment after the second click), `None`
+    /// otherwise. Page is 1-indexed.
+    pub fn measurement_click(&mut self, page_1_indexed: usize, point: [f64; 2]) -> Option<usize> {
+        self.measurement.click(page_1_indexed, point)
+    }
+
+    /// Finish the current polyline / polygon / area draft. No-op for
+    /// two-point segments (the second click already commits).
+    pub fn measurement_finish(&mut self) -> Option<usize> {
+        self.measurement.finish()
+    }
+
+    /// Cancel the current draft without committing.
+    pub fn measurement_cancel(&mut self) {
+        self.measurement.cancel();
+    }
+
+    /// Calibrate the document with a user-drawn segment that has the
+    /// given real-world length. Activates the calibration immediately.
+    /// `document_key` is opaque — typically a path or content hash —
+    /// so the calibration can be restored later via
+    /// [`PdfViewer::measurement_recall_calibration`].
+    pub fn measurement_calibrate(
+        &mut self,
+        document_key: impl Into<String>,
+        unit: crate::measurement::Unit,
+        segment: [f64; 4],
+        real_length: f64,
+    ) {
+        use crate::measurement::Calibration;
+        let cal = Calibration::from_segment(unit, segment, real_length);
+        let key = document_key.into();
+        self.measurement
+            .set_mut()
+            .remember_calibration(key.clone(), cal);
+        let _ = self.measurement.set_mut().apply_saved_calibration(&key);
+    }
+
+    /// Recall and activate a previously-saved calibration by key.
+    pub fn measurement_recall_calibration(&mut self, document_key: &str) -> bool {
+        self.measurement
+            .set_mut()
+            .apply_saved_calibration(document_key)
     }
 }
 

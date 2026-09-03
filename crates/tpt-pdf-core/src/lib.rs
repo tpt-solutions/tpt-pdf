@@ -40,8 +40,10 @@ pub mod encryption;
 pub mod error;
 pub mod metadata;
 pub mod object;
+pub mod ocg;
 pub mod optimize;
 pub mod pages;
+pub mod redact;
 pub mod xref;
 
 pub use compression::{decode_stream, encode_stream};
@@ -61,6 +63,8 @@ pub use object::{
     Annotation, Color, ColorSpace, Dictionary, Filter, ObjRef, PagesRef, PdfObject, PdfString,
     PropertiesDict, Rect, Stream,
 };
+pub use redact::{commit as commit_redactions, coverage_report, CoverageReport, PageRedactions, RedactRect};
+pub use ocg::{apply as apply_ocg_state, extract as extract_ocg, Layer, LayerState};
 pub use xref::{
     find_xref_offset, parse_trailer_dict, parse_xref, ParsedTrailer, XrefEntry, XrefSection,
     XrefTable,

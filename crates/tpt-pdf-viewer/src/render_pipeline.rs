@@ -222,7 +222,11 @@ impl PageCache {
     }
 
     pub fn len(&self) -> usize {
-        self.inner.lock().expect("PageCache mutex poisoned").entries.len()
+        self.inner
+            .lock()
+            .expect("PageCache mutex poisoned")
+            .entries
+            .len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -401,7 +405,12 @@ impl TileGrid {
                 let y = row * self.tile_size;
                 let w = (x + self.tile_size).min(self.page_width) - x;
                 let h = (y + self.tile_size).min(self.page_height) - y;
-                out.push(TileSpec { x, y, width: w, height: h });
+                out.push(TileSpec {
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                });
             }
         }
         out
@@ -415,11 +424,7 @@ pub fn render_tile(
     page_pixel_height: u32,
     tile: TileSpec,
 ) -> Bitmap {
-    if tile.x == 0
-        && tile.y == 0
-        && tile.width == full.width
-        && tile.height == full.height
-    {
+    if tile.x == 0 && tile.y == 0 && tile.width == full.width && tile.height == full.height {
         return Bitmap {
             width: full.width,
             height: full.height,
@@ -699,9 +704,7 @@ fn worker_loop(
                 if !guard.queue_prefetch.is_empty() {
                     break guard.queue_prefetch.pop_front();
                 }
-                guard = cv
-                    .wait(guard)
-                    .expect("RenderPool condvar poisoned");
+                guard = cv.wait(guard).expect("RenderPool condvar poisoned");
             }
         };
         let Some(job) = job else { return };
@@ -714,10 +717,7 @@ fn worker_loop(
         let result = run_job(&doc, &cache, &request);
         {
             let mut guard = inner.lock().expect("RenderPool mutex poisoned");
-            guard.completed.push_back(CompletedJob {
-                request,
-                result,
-            });
+            guard.completed.push_back(CompletedJob { request, result });
         }
         cv.notify_one();
     }
@@ -746,12 +746,7 @@ fn run_job(
         height: bitmap.height,
         data: bitmap.data.clone(),
     };
-    cache.insert(
-        key,
-        cached_bitmap,
-        page_pixel_width,
-        page_pixel_height,
-    );
+    cache.insert(key, cached_bitmap, page_pixel_width, page_pixel_height);
     Ok(RenderedPage {
         request: request.clone(),
         bitmap,

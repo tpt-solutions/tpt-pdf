@@ -25,15 +25,22 @@ The following are listed in `todo.md` as future work and are **not** in
 this release. Anything in this list will silently do nothing or return
 `None`:
 
-- Annotation persistence (reading only — write-back deferred)
-- Form filling
+- Annotation **persistence** back into the PDF on disk (the overlay
+  stores edits in memory; nothing writes them out yet)
 - OCR / scanned-page text recognition
-- Measurement, redaction, watermarking
-- Fullscreen / presentation mode
-- A real winit/wgpu event loop in the binary
+- Real redaction (overlay-only is supported; real content removal is deferred)
 - Drag-and-drop *file opening* through a real OS event loop — the
-  helpers exist (`shell::open_dropped_path`, `shell::classify_drop`)
-  but the embedder wires them up
+  helpers exist (`shell::open_dropped_path`, `shell::classify_drop`,
+  `editing::handle_file_drop`) but the embedder wires them up to its
+  winit drop event
+
+> Note: form **filling**, annotation **authoring** (highlight/ink/shape
+> /stamp/signature/comment/typewriter), text **selection** for
+> copy-to-clipboard, presentation / fullscreen mode, screen-reader
+> summaries, manual **measurement** with calibration, and the
+> in-memory `EditingOverlay` data model **are** in this release; only
+> the write-back to disk (and vector-snapped auto-measurement) are
+> deferred.
 
 ## Library: 30-second tour
 
@@ -198,9 +205,187 @@ for ann in annotations(&doc) {
 }
 ```
 
-The viewer exposes parsed annotations for downstream UI; **persisting**
-edits (highlight, ink, shape, etc.) back into the PDF is not yet
-implemented.
+### Editing overlay (in-memory)
+
+Phase 10.3 adds an `EditingOverlay` that lives inside `PdfViewer`. Use
+it to author highlights, ink, shapes, stamps, comments, typewriters,
+visual signatures, and form values — all kept in memory until the
+embedder explicitly persists them (write-back is a later phase).
+
+```rust
+use tpt_pdf_viewer::{
+    EditingOverlay, FormFiller, FormValue, OverlayAnnotation,
+    OverlayShapeKind, VisualSignatureKind,
+};
+
+// Push a highlight onto page 1.
+let mut viewer: PdfViewer = PdfViewer::new(doc)?;
+let id = viewer.overlay_mut().push_annotation(OverlayAnnotation::Highlight {
+    page_1_indexed: 1,
+    rect: [72.0, 700.0, 200.0, 715.0],
+    color_rgb: [1.0, 0.85, 0.0],
+    opacity: 0.4,
+    author: Some("me".into()),
+    contents: Some("important".into()),
+});
+
+// Iterate every edit the user has made on page 1.
+for a in viewer.overlay().annotations_on_page(1) { /* ... */ }
+```
+
+The supported variants cover the common authoring needs:
+
+- `Highlight` / `Underline` / `StrikeOut` / `Squiggly` (with color,
+  opacity, author, contents)
+- `FreeText` (sticky note body in a free rect)
+- `Ink` (multiple strokes, color, pen width)
+- `Shape` (line / arrow / square / circle / polyline / polygon; with
+  stroke color, optional fill, stroke width, revision-cloud flag)
+- `Stamp` (named stock stamp or custom RGBA image)
+- `Typewriter` (free-form text block placed anywhere)
+- `Signature` (typed / drawn / image-based; distinct from
+  cryptographic signing)
+- `Callout` (speech-bubble anchored to a page rect)
+- `Comment` (with author, timestamp, optional anchor rect, replies,
+  resolved flag — the data model for the comment/review panel)
+
+### Form filling
+
+```rust
+use tpt_pdf_viewer::{FormFiller, form_tab_order};
+
+let mut filler = FormFiller::new();
+filler.set_text("email", "test@example.com");
+filler.set_checked("agree", true);
+filler.set_choice("country", "NZ");
+
+let applied = viewer.apply_form_filler(&filler);
+let tab_order = form_tab_order(&doc); // ["email", "country", ...]
+```
+
+Values are kept in the overlay; persistence to the PDF on disk is a
+later phase.
+
+### Text selection (copy-to-clipboard)
+
+```rust
+use tpt_pdf_viewer::select_text_on_page;
+
+let sel = viewer.select_text(1, [50.0, 700.0, 250.0, 715.0])?;
+let text = sel.to_string(); // send this to the clipboard
+let rect = sel.bounding_rect(); // highlight this region in the UI
+```
+
+Selection is character-level using the existing `TextExtractor`. It's
+good enough for "highlight this passage" / "copy this string" but is
+*not* glyph-perfect — a real viewer with a glyph cache can do better.
+
+### Presentation mode
+
+```rust
+viewer.enter_presentation();
+loop {
+    if !viewer.presentation_next() { break; } // hits the last page
+    // render the new current_page() and redraw
+}
+viewer.presentation_set_loop(true); // wraps at the end
+viewer.exit_presentation();
+```
+
+`apply_action(viewer, KeyAction::TogglePresentation)` wires the F5 key.
+
+### Measurement
+
+Click-to-measure with user-set calibration, imperial / metric units,
+and GeoJSON export. Lives in `tpt_pdf_viewer::measurement`. The
+controller works on raw PDF user-space points; an auto-snap-to-vector
+pass is deferred until `tpt-pdf-render` exposes vector geometry.
+
+```rust
+use tpt_pdf_viewer::{
+    format_length, to_geojson, Calibration, MeasurementKind, Unit,
+};
+
+let mut viewer /* = ... */;
+viewer.set_measurement_kind(MeasurementKind::Segment);
+
+// Calibrate: tell the tool that 72 PDF points on this page is 1 inch.
+viewer.measurement_calibrate(
+    "path/to/doc.pdf",       // opaque doc key for cross-document recall
+    Unit::Inch,
+    [0.0, 0.0, 72.0, 0.0],   // user-drawn segment in PDF points
+    1.0,                     // real-world length
+);
+
+// Click two points — the second click commits a Segment.
+viewer.measurement_click(1, [10.0, 10.0]);
+viewer.measurement_click(1, [82.0, 10.0]);
+
+let m = &viewer.measurement().set().measurements()[0];
+let label = format_length(
+    m.length_points(),
+    Unit::Inch,
+    viewer.measurement().set().calibration(),
+    2,
+);
+// → "1.00 in"
+
+// Export everything as GeoJSON for a GIS tool.
+let geojson = to_geojson(viewer.measurement().set());
+```
+
+The controller also supports `MeasurementKind::Polyline`,
+`Polygon`, and `Area` (multi-click paths committed via
+`measurement_finish()`; `measurement_cancel()` drops the in-progress
+draft without committing). Calibrations are persisted per document
+key via `remember_calibration` / `recall_calibration`.
+
+### Screen-reader / accessibility summary
+
+```rust
+use tpt_pdf_viewer::build_accessible_summary;
+
+let summary = build_accessible_summary(&doc, 1)?;
+for h in &summary.headings {
+    println!("H{}: {}", h.level, h.text);
+}
+println!("{}", summary.body_text); // feed to a TTS engine
+```
+
+This is a *summary* view of the page; the full PDF/UA tagged structure
+tree is wired into `tpt-pdf-generation::compliance::PdfUAValidator::make_accessible`,
+which mutates the document.
+
+### Drag-and-drop helpers
+
+These are framework-agnostic helpers for embedders building a real GUI.
+Given a string payload (a path or a `file://` URI from a browser drop),
+the helpers classify it and either load it, skip it, or surface a
+non-PDF.
+
+```rust
+use tpt_pdf_viewer::{classify_drop, open_dropped_paths, DropKind};
+
+match classify_drop(payload) {
+    DropKind::Pdf(path) => viewer.open(path)?,
+    DropKind::FileUri(path) => viewer.open(path)?,
+    DropKind::NonPdf(_) => show_error("only PDFs are supported"),
+    DropKind::Unknown | DropKind::Bytes => {}
+}
+```
+
+For multi-file drops, or to drive straight from a winit-style event:
+
+```rust
+use tpt_pdf_viewer::{FileDropEvent, handle_file_drop, FileDropOutcome};
+
+let event = FileDropEvent::new(payload);
+match handle_file_drop(&event) {
+    FileDropOutcome::Open(doc, path) => /* load into viewer */,
+    FileDropOutcome::NonPdf(p) => show_error(format!("{p:?} isn't a PDF")),
+    FileDropOutcome::Ignored => {}
+}
+```
 
 ### Keyboard map (embedders)
 

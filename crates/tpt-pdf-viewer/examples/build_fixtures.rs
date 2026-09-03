@@ -13,8 +13,7 @@ use tpt_pdf_viewer::fixtures::{
 };
 
 fn main() {
-    let dest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures");
+    let dest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     fs::create_dir_all(&dest).expect("create fixtures dir");
 
     write(&dest, "simple.pdf", &simple());

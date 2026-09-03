@@ -73,6 +73,116 @@ need strict backpressure (e.g. the memory ceiling for "lazy page loading")
 should call `cache.cache().invalidate_page(p)` when the user scrolls away
 from a page to make room for the new one.
 
+## Phase 10.3 — Interactive editing surface (in-memory)
+
+The `editing` module gives embedders everything they need to build
+annotation, form-fill, and presentation UIs on top of `PdfViewer`:
+
+- **`EditingOverlay`** — owns every edit a user has made against the
+  loaded document. Variants cover `Highlight`, `Underline`,
+  `StrikeOut`, `Squiggly`, `FreeText`, `Ink`, `Shape`, `Stamp`,
+  `Typewriter`, `Signature`, `Callout`, and `Comment` (with author,
+  timestamp, replies, resolved flag).
+- **`FormFiller`** — text / checkbox / radio / choice / choice-index
+  form-field value book. Pair with the read-only
+  `annotations::form_fields` walker via `fill_form` and `form_tab_order`.
+- **`select_text_on_page`** / **`TextSelection`** — character-level
+  text selection for highlight tools and copy-to-clipboard, built on
+  top of `TextExtractor`.
+- **`PresentationMode`** — minimal fullscreen / presentation shell.
+  `apply_action(viewer, KeyAction::TogglePresentation)` wires the F5
+  key.
+- **`handle_file_drop`** / **`FileDropEvent`** — single-entry-point
+  classifier for winit-style drop events.
+- **`build_accessible_summary`** — read-only screen-reader summary
+  (headings + body + link count) per page.
+
+```rust
+use tpt_pdf_viewer::{
+    EditingOverlay, FormFiller, OverlayAnnotation,
+    select_text_on_page, FileDropEvent, handle_file_drop,
+};
+
+// Push a highlight onto page 1.
+let mut overlay = EditingOverlay::new();
+overlay.push_annotation(OverlayAnnotation::Highlight { /* ... */ });
+
+// Fill a form.
+let mut filler = FormFiller::new();
+filler.set_text("email", "hi@example.com");
+filler.set_checked("agree", true);
+
+// Select text inside a drag rect.
+let sel = select_text_on_page(&doc, 1, [50.0, 700.0, 250.0, 715.0])?;
+let s = sel.to_string(); // → "hi@example.com"
+```
+
+Write-back to disk is intentionally out of scope here — see
+`tpt-pdf-generation::compliance` for the PDF/A + PDF/UA validators that
+mutate the document, and the future "annotation persistence" phase
+for the actual `/Annot` write-back path.
+
+## Phase 10.6 — Measurement tool
+
+The `measurement` module gives embedders a framework-agnostic
+click-to-measure controller with calibration, imperial/metric units,
+and GeoJSON export.
+
+- **`Unit`** — `Point`, `Millimeter`, `Centimeter`, `Inch`, `Foot`, `Pica`.
+  Conversions go through `Unit::from_points` / `to_points` and respect
+  the active calibration.
+- **`Calibration`** — `points_per_unit` scale that maps PDF user
+  space to a real-world length. Build from a user-drawn segment via
+  `Calibration::from_segment(unit, [x1, y1, x2, y2], real_length)`.
+  Default = identity (1 pt = 1 pt); a `default_for(unit)` factory
+  applies the standard PostScript 72-pt-per-inch convention.
+- **`Measurement`** — `Segment`, `Polyline`, `Perimeter`, `Area`.
+  `length_points()` and `area_points_sq()` give the raw geometry;
+  the per-variant `length_points` is the perimeter for `Perimeter`.
+- **`MeasurementSet`** — per-document collection with
+  `remember_calibration` / `recall_calibration` for cross-document
+  persistence, plus a flat list of measurements and per-page filters.
+- **`MeasurementController`** — stateful driver: `set_kind`,
+  `click`, `finish`, `cancel`. Two-click segments commit on the
+  second click; multi-point polylines / polygons commit on
+  `finish()`.
+- **`format_length` / `format_area`** — UI-side string formatters.
+- **`to_geojson`** — serialise every measurement as a
+  `FeatureCollection` (LineString for open paths, Polygon for closed
+  ones) with the active calibration baked into the feature
+  properties.
+
+```rust
+use tpt_pdf_viewer::{
+    format_length, to_geojson, Calibration, MeasurementController, MeasurementKind, Unit,
+};
+use tpt_pdf_viewer::PdfViewer;
+
+let mut viewer: PdfViewer = /* load a PDF */;
+viewer.set_measurement_kind(MeasurementKind::Segment);
+
+// Calibrate: the 72-pt segment is 1 inch.
+viewer.measurement_calibrate("path/to/doc.pdf", Unit::Inch, [0.0, 0.0, 72.0, 0.0], 1.0);
+
+viewer.measurement_click(1, [10.0, 10.0]);
+viewer.measurement_click(1, [82.0, 10.0]); // 72 pt → 1.00 in
+
+let m = &viewer.measurement().set().measurements()[0];
+let label = format_length(
+    m.length_points(),
+    Unit::Inch,
+    viewer.measurement().set().calibration(),
+    2,
+);
+assert_eq!(label, "1.00 in");
+
+let geojson = to_geojson(viewer.measurement().set());
+```
+
+A future phase will layer **vector-snapped** measurement + area /
+perimeter tools on top of geometry that `tpt-pdf-render` exposes;
+this manual version works on raw PDF user-space points.
+
 ## UI test approach
 
 **Decision:** the `tpt-pdf-viewer` library is framework-agnostic and is

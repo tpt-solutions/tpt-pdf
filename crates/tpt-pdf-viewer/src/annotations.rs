@@ -154,24 +154,14 @@ fn parse_annotation(
         .and_then(|o| o.as_array().ok().cloned())
         .and_then(|a| rect_from_array(&a))
         .unwrap_or([0.0, 0.0, 0.0, 0.0]);
-    let contents = dict
-        .get(b"Contents")
-        .ok()
-        .and_then(|o| match o {
-            lopdf::Object::String(bytes, _) => {
-                Some(String::from_utf8_lossy(&bytes).into_owned())
-            }
-            _ => None,
-        });
-    let author = dict
-        .get(b"T")
-        .ok()
-        .and_then(|o| match o {
-            lopdf::Object::String(bytes, _) => {
-                Some(String::from_utf8_lossy(&bytes).into_owned())
-            }
-            _ => None,
-        });
+    let contents = dict.get(b"Contents").ok().and_then(|o| match o {
+        lopdf::Object::String(bytes, _) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        _ => None,
+    });
+    let author = dict.get(b"T").ok().and_then(|o| match o {
+        lopdf::Object::String(bytes, _) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        _ => None,
+    });
     let color_rgb = dict
         .get(b"C")
         .ok()
@@ -281,18 +271,13 @@ fn parse_annotation(
         b"Widget" => {
             let field_name = author.clone().unwrap_or_default();
             let field_kind = parse_widget_kind(&dict);
-            let value = dict
-                .get(b"V")
-                .ok()
-                .and_then(|o| match o {
-                    lopdf::Object::String(bytes, _) => {
-                        Some(String::from_utf8_lossy(&bytes).into_owned())
-                    }
-                    lopdf::Object::Name(bytes) => {
-                        Some(String::from_utf8_lossy(bytes).into_owned())
-                    }
-                    _ => None,
-                });
+            let value = dict.get(b"V").ok().and_then(|o| match o {
+                lopdf::Object::String(bytes, _) => {
+                    Some(String::from_utf8_lossy(&bytes).into_owned())
+                }
+                lopdf::Object::Name(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+                _ => None,
+            });
             Annotation::Widget {
                 page_1_indexed,
                 rect,
@@ -426,12 +411,7 @@ mod tests {
         d.set("Subtype", Object::Name(b"Highlight".to_vec()));
         d.set(
             "Rect",
-            Object::Array(vec![
-                10.into(),
-                20.into(),
-                100.into(),
-                30.into(),
-            ]),
+            Object::Array(vec![10.into(), 20.into(), 100.into(), 30.into()]),
         );
         d.set("Contents", Object::string_literal("a highlight"));
         d.set("T", Object::string_literal("reviewer"));
@@ -441,7 +421,10 @@ mod tests {
     fn text_annot() -> lopdf::Dictionary {
         let mut d = Dictionary::new();
         d.set("Subtype", Object::Name(b"Text".to_vec()));
-        d.set("Rect", Object::Array(vec![1.into(), 2.into(), 3.into(), 4.into()]));
+        d.set(
+            "Rect",
+            Object::Array(vec![1.into(), 2.into(), 3.into(), 4.into()]),
+        );
         d.set("Contents", Object::string_literal("a sticky note"));
         d
     }
@@ -449,7 +432,10 @@ mod tests {
     fn text_field_annot() -> lopdf::Dictionary {
         let mut d = Dictionary::new();
         d.set("Subtype", Object::Name(b"Widget".to_vec()));
-        d.set("Rect", Object::Array(vec![0.into(), 0.into(), 50.into(), 20.into()]));
+        d.set(
+            "Rect",
+            Object::Array(vec![0.into(), 0.into(), 50.into(), 20.into()]),
+        );
         d.set("T", Object::string_literal("email"));
         d.set("FT", Object::Name(b"Tx".to_vec()));
         d.set("V", Object::string_literal("hi@example.com"));
@@ -459,7 +445,10 @@ mod tests {
     fn stamp_annot() -> lopdf::Dictionary {
         let mut d = Dictionary::new();
         d.set("Subtype", Object::Name(b"Stamp".to_vec()));
-        d.set("Rect", Object::Array(vec![0.into(), 0.into(), 50.into(), 50.into()]));
+        d.set(
+            "Rect",
+            Object::Array(vec![0.into(), 0.into(), 50.into(), 50.into()]),
+        );
         d.set("Contents", Object::string_literal("Approved"));
         d
     }
@@ -528,7 +517,10 @@ mod tests {
     fn unknown_subtype_is_other() {
         let mut d = Dictionary::new();
         d.set("Subtype", Object::Name(b"FileAttachment".to_vec()));
-        d.set("Rect", Object::Array(vec![0.into(), 0.into(), 1.into(), 1.into()]));
+        d.set(
+            "Rect",
+            Object::Array(vec![0.into(), 0.into(), 1.into(), 1.into()]),
+        );
         let bytes = build_pdf_with_annot(d);
         let doc = PdfDocument::load(&bytes).unwrap();
         let anns = annotations(&doc);

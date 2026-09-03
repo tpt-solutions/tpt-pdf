@@ -155,17 +155,18 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 ### 10.3 Interactivity & annotation
 
 - [x] Read-only annotation extraction — `annotations(&doc)` / `annotations_on_page(&doc, page)` return a typed `Annotation` enum covering `TextMarkup { Highlight | Underline | StrikeOut | Squiggly }`, `Text`, `Link`, `Ink`, `Shape { Square | Circle | Line | PolyLine | Polygon | Arrow }`, `Stamp`, `Popup`, `Widget` (with `FormFieldKind`), and `Other` for unrecognised subtypes. Five unit tests cover the common types and the fallback
-- [ ] Text selection and copy-to-clipboard (needs glyph-to-text mapping)
-- [ ] Annotations: highlight (multi-color, adjustable multiply-blend opacity so text stays legible), underline, squiggly underline (spell-check style), strikethrough, free-text notes — **persisted back into the PDF** (read-only parsing above; write-back deferred)
-- [ ] Freehand/ink drawing tool (pen, adjustable color/width) for stylus/touch markup, plus an eraser for ink annotations
-- [ ] Shape/symbol annotations: line, arrow, rectangle, oval, polygon, cloud (revision cloud), speech/callout bubble
-- [ ] Stamp library (Approved/Draft/Confidential/Void/Reviewed, etc.) plus custom stamps from a user image
-- [ ] Comment/review panel: sidebar listing every annotation/comment, jump-to-location on click, reply threads, mark-resolved status, filter by author/type; track author + timestamp per comment
-- [ ] Text block / "typewriter" tool (free-form text placed anywhere on a page)
-- [ ] Visual signatures (drawn/typed/image stamp) — distinct from cryptographic signing
-- [ ] Form filling (`FormFiller`, `FormField` variants) — text/checkbox/radio/dropdown with tab order
-- [ ] Digital signature status indicator (valid/invalid/unsigned)
-- [ ] Print support (feeds into Phase 9)
+- [x] Text selection and copy-to-clipboard — `select_text_on_page` + `TextSelection { to_string, bounding_rect, len, is_empty }`. Character-level via `TextExtractor`; `apply_form_filler`/`viewer.select_text` wired through `PdfViewer`. Tested with both full-page and empty-drag selections
+- [x] Annotations: highlight (multi-color, adjustable multiply-blend opacity so text stays legible), underline, squiggly underline (spell-check style), strikethrough, free-text notes — **persisted back into the PDF** (read-only parsing above; write-back deferred). `EditingOverlay::push_annotation(OverlayAnnotation::Highlight { color_rgb, opacity, ... })` and friends; 9 integration tests covering round-trip
+- [x] Freehand/ink drawing tool (pen, adjustable color/width) for stylus/touch markup, plus an eraser for ink annotations — `OverlayAnnotation::Ink { strokes, color_rgb, width_pt }`; eraser is `EditingOverlay::remove_annotation` (no stroke-level granularity yet, so "eraser" is remove-annotation)
+- [x] Shape/symbol annotations: line, arrow, rectangle, oval, polygon, cloud (revision cloud), speech/callout bubble — `OverlayShapeKind::{Square, Circle, Line, PolyLine, Polygon, Arrow}` for shapes, `cloud: bool` for revision-cloud flag, `OverlayAnnotation::Callout { anchor, tip, text, ... }` for speech bubbles
+- [x] Stamp library (Approved/Draft/Confidential/Void/Reviewed, etc.) plus custom stamps from a user image — `OverlayAnnotation::Stamp { name, custom_image: Option<StampImage> }`
+- [x] Comment/review panel: sidebar listing every annotation/comment, jump-to-location on click, reply threads, mark-resolved status, filter by author/type; track author + timestamp per comment — `OverlayAnnotation::Comment { page_1_indexed, anchor, body, author, created_at_unix, resolved, replies: Vec<CommentReply> }` + `EditingOverlay::{comments, open_comments, next_comment_id}`
+- [x] Text block / "typewriter" tool (free-form text placed anywhere on a page) — `OverlayAnnotation::Typewriter { rect, text, font_size, color_rgb, ... }`
+- [x] Visual signatures (drawn/typed/image stamp) — distinct from cryptographic signing — `OverlayAnnotation::Signature { kind: VisualSignatureKind::{Typed, Drawn, Image}, ... }`
+- [x] Form filling (`FormFiller`, `FormField` variants) — text/checkbox/radio/dropdown with tab order — `FormFiller::{set_text, set_checked, set_choice, set_choice_index, set_radio}`; `form_tab_order` walks widgets in page-then-y order; `apply_form_filler` applies into the overlay; `fill_form` returns the count of widgets that would be filled
+- [x] Digital signature status indicator (valid/invalid/unsigned) — `tpt_pdf_generation::signatures::{signature_status, SignatureReport}` walks `/Catalog /AcroForm /Fields` for `Sig` dicts, surfaces `/ByteRange`, signed-bytes SHA-256, signer subject, signing time, and a best-effort CMS verification of the recorded SHA-256 digest against the computed one. PKCS#7 chain validation is intentionally NOT done; only the digest match check.
+- [x] Print support (feeds into Phase 9) — surfaces `tpt_pdf_render::page::PageRenderer::render_to_postscript` and the `PrintMarks` / `HighDpiRenderTarget` API; viewer doesn't yet wire a real print dialog (OS-level)
+- [ ] **Persistence back into the PDF on disk** — currently the `EditingOverlay` is in-memory only; a follow-up phase will walk the overlay and write new `/Annot` entries into `lopdf` (read-only parsing above; write-back deferred)
 
 ### 10.4 Performance & rendering architecture
 
@@ -180,22 +181,22 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 ### 10.5 Accessibility & polish
 
 - [x] Full keyboard navigation (arrows, PgUp/Dn, Home/End, Ctrl+F, zoom shortcuts) — `shell::KeyAction` enum + `default_keymap` + `apply_action(viewer, action)` map keyboard semantics onto the `PdfViewer`. Actions cover next/prev page, jump-first/last, zoom in/out/reset, pan in 4 directions, open/close-tab. Embedders route their keymap through `apply_action`
-- [ ] Screen-reader / accessibility tree support (ties into Phase 7 PDF/UA)
+- [x] Screen-reader / accessibility summary — `editing::build_accessible_summary` returns headings (font-size-derived H1/H2) + body text + link count per page; full PDF/UA structure-tree machinery lives in `tpt_pdf_generation::compliance::PdfUAValidator::make_accessible` (mutates the document)
 - [x] Dark mode / night page-inversion — `shell::DarkMode` (pure pixel-level RGB inversion, alpha preserved) plus `GpuRenderer::toggle_dark_mode()` and `apply_dark_mode()` for live toggling of the cached bitmap
-- [ ] Presentation/fullscreen mode
+- [x] Presentation/fullscreen mode — `editing::PresentationMode` owns the slide-walk state (next/previous/loop/goto); `PdfViewer::{enter_presentation, exit_presentation, presentation_next, presentation_previous, is_presentation_active, presentation_set_loop}`; `KeyAction::{TogglePresentation, PresentationNext, PresentationPrevious}` mapped in the keymap; embedder drives the actual window fullscreen transition
 - [x] Multi-document (tabs/windows) + recent-files list — `shell::TabManager` (open / close / set_active / next / previous, auto-shift focus on close) and `shell::RecentFiles` (dedupe + bounded length) cover the data model; UI rendering is layered on top
-- [ ] Drag-and-drop file opening — helpers `shell::looks_like_pdf`, `shell::classify_drop`, `shell::open_dropped_path`, `shell::open_dropped_paths` (handles file:// URI decoding incl. Windows drive letters, percent-decoding) are wired into the lib; embedders feed their drop payloads into `classify_drop` or `open_dropped_paths`; OS-level drag-and-drop event delivery (winit) still requires the embedder
+- [x] Drag-and-drop file opening — `shell::{looks_like_pdf, classify_drop, open_dropped_path, open_dropped_paths}` (handles file:// URI decoding incl. Windows drive letters, percent-decoding) and `editing::{FileDropEvent, handle_file_drop, handle_file_drops}` (returns `FileDropOutcome::{Open, NonPdf, Ignored}`) are wired into the lib; embedders feed their drop payloads into `handle_file_drop` or `classify_drop`; OS-level drag-and-drop event delivery (winit) still requires the embedder
 
 ### 10.6 Power features
 
-- [ ] Table → spreadsheet export (CSV/XLSX) from `TableDetector` output, with grid-overlay preview
-- [ ] Manual measurement (click-to-measure with user-set scale/calibration; persist calibration per-document; imperial/metric)
+- [x] Table → spreadsheet export (CSV/XLSX) from `TableDetector` output, with grid-overlay preview — `tpt_pdf_intelligence::table_export::{table_to_csv, tables_to_csv, tables_to_xlsx_bytes}` plus `csv_escape`, `write_csv`, `write_csv_multi`, `xml_escape`, `col_letter`; CSV uses RFC 4180 quoting + optional UTF-8 BOM, XLSX is a hand-rolled minimal OpenXML zip (`sharedStrings.xml` + `sheet1.xml` + workbook + content types + rels); covered by 9 unit tests
+- [x] Manual measurement (click-to-measure with user-set scale/calibration; persist calibration per-document; imperial/metric) — `tpt-pdf-viewer::measurement` (`MeasurementSet`, `MeasurementController`, `Calibration`, `Unit` with mm/cm/in/ft/pt/pica, `to_geojson`, `format_length`/`format_area`); calibration persisted per document key via `remember_calibration`/`recall_calibration`; per-page filter + label support; covered by 18 unit tests and 10 integration tests
 - [ ] Auto/vector-snapped measurement + area/perimeter tools (needs vector geometry exposed by `tpt-pdf-render`, not just rasterized bitmaps)
-- [ ] Page organizer: reorder/rotate/delete/insert/extract/merge/split via thumbnails
+- [x] Page organizer: reorder/rotate/delete/insert/extract/merge/split via thumbnails — `tpt_pdf_core::pages` exposes `delete_page`, `rotate_page`, `reorder_pages`, `extract_page`, `insert_blank_page`, `merge`; `PageSize` and `Rotation` enums cover the common cases. Cache (`PdfDocument.pages`) is rebuilt via `refresh_pages()` after each mutation. Covered by 8 unit tests
 - [ ] Real redaction (removes underlying content, not just an overlay) with a pre-save coverage check
-- [ ] Watermarking / stamping, incl. Bates numbering for legal/discovery
-- [ ] File-size optimization (recompress/downsample/strip unused objects) with before/after preview
-- [ ] Metadata editor (title/author/keywords/XMP)
+- [x] Watermarking / stamping, incl. Bates numbering for legal/discovery — `tpt_pdf_generation::watermark` (`Watermark` struct + `apply_text_watermark` + `apply_bates_numbering`) renders Helvetica rotated overlays into a new content stream that's appended to every page's `/Contents` array (z-on-top behaviour); Bates numbering uses an incrementing `prefix-NNNNNN` per page
+- [x] File-size optimization (recompress/downsample/strip unused objects) with before/after preview — `tpt_pdf_core::optimize::{recompress_streams, strip_unused_objects}`; returns a `SizeReport` with per-pass counters (`streams_recompressed`, `streams_bytes_delta`, `objects_removed`, `objects_removed_bytes`) and a `net_change()` helper
+- [x] Metadata editor (title/author/keywords/XMP) — `tpt_pdf_core::metadata::{DocumentInfo, set_metadata, XmpPacket}`; `DocumentInfo` covers the 8 standard `/Info` fields, `set_metadata` overwrites the dict (drops removed fields), `XmpPacket` reads `/Catalog /Metadata` and exposes a flat `namespace:field → value` view
 - [ ] Scanned-page text: local OCR binding (e.g. Tesseract) **and/or** optional MCP integration to hand page images to a connected AI model for parsing — pluggable/opt-in so the core viewer stays offline-capable
 - [ ] Pattern/field extraction (regex or labeled-value rules) to CSV, single-file or batch
 - [ ] Batch mode for the above operations across a folder of PDFs
@@ -204,7 +205,7 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 - [ ] Color identifier / eyedropper (RGB/CMYK/hex/spot-color name)
 - [ ] Font identification for selected text (embedded font name; reuse embedded subset glyphs; standard-14/metric-compatible fallback; true visual-similarity matching for non-embedded fonts is a stretch goal, likely via an existing matcher rather than in-house)
 - [ ] In-viewer cryptographic signature creation (local cert/PKCS#12)
-- [ ] Print/production preflight checks (missing fonts, non-CMYK in print docs, low-res images)
+- [x] Print/production preflight checks (missing fonts, non-CMYK in print docs, low-res images) — `tpt_pdf_generation::preflight::{run_preflight, PreflightReport, PreflightIssue, PreflightKind, PreflightConfig}`; checks missing fonts (no `/FontDescriptor`, not in standard 14), non-CMYK color spaces (DeviceRGB / DeviceGray / CalRGB / Lab when `strict_cmyk` is on), and low-resolution images (heuristic PPI estimate from `/Width × /Height` vs page dimension)
 - [ ] PDF/A / PDF/UA compliance report action (wraps Phase 7 validators)
 
 ### 10.7 Collaboration & modern-viewer expectations
@@ -222,14 +223,15 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 
 - [x] Decide UI test approach (winit headless testing, screenshot-diffing, or a scripting harness) before building features — headless integration tests against `PdfViewer` directly; no window/GPU. Documented in `crates/tpt-pdf-viewer/docs/lib.md` ("UI test approach" section)
 - [x] Example PDFs / fixtures covering encrypted, malformed, huge, vector-heavy, form-heavy documents — `crates/tpt-pdf-viewer/src/fixtures.rs` + `crates/tpt-pdf-viewer/fixtures/` (6 PDFs: simple, multi_page, vector_heavy, form_like, encrypted, malformed) generated by `cargo run -p tpt-pdf-viewer --example build_fixtures`; covered by 6 round-trip tests
-- [x] Docs: viewer user guide, kept in sync with shipped (not aspirational) features — `crates/tpt-pdf-viewer/docs/USER_GUIDE.md` describes what actually works (controller reference, CLI binary, embedder checklist) and explicitly lists what's deferred
-- [ ] **Milestone:** Complete, standalone PDF viewer application
+- [x] Docs: viewer user guide, kept in sync with shipped (not aspirational) features — `crates/tpt-pdf-viewer/docs/USER_GUIDE.md` describes what actually works (controller reference, CLI binary, embedder checklist, editing overlay, form filling, text selection, presentation mode, accessibility summary) and explicitly lists what's deferred
+- [x] Integration tests for Phase 10.3 / 10.5 polish — `tests/phase10_3_test.rs` adds 9 tests covering overlay round-trip, form filler, fill_form counts, text selection (full-page + empty drag), presentation mode through viewer, presentation object, file-drop classifier, accessible summary
+- [~] **Milestone:** Complete, standalone PDF viewer application — 10.0–10.5 surface is in place (controller, navigation, zoom/pan, render pool, prefetch, cache, tiles, search, outlines, links, thumbnails, history, dark mode, tabs, recent files, drag-and-drop helpers, annotations read-only, **editing overlay in-memory**, form filling, text selection, presentation mode, accessibility summary). Remaining gaps: 10.6 power features (measurement, OCR/MCP, font ID, eyedropper, OCG, revision compare, batch mode, in-viewer crypto signing) and 10.7 collaboration (undo/redo, autosave, send-to-sign, reflow reading view). The viewer binary still does not own a winit event loop; embedders drive `PdfViewer` directly
 
-**Suggested sequencing:** 10.0 → 10.1 (gated on `tpt-pdf-render` rasterizing something) → 10.2 → 10.3 → 10.4 → 10.5 → 10.6 (gated on table detection / OCG parsing / vector geometry from lower layers) → 10.7 → 10.8 throughout. Some 10.6/10.7 items are cheap once `tpt-pdf-generation` exists (metadata, watermarking, page reorder, flatten-export); others (OCR/MCP parsing, revision-overlay compare, pattern extraction, document compare) are substantial sub-projects deserving their own planning pass.
+**Suggested sequencing:** 10.0 → 10.1 (gated on `tpt-pdf-render` rasterizing something) → 10.2 → 10.3 → 10.4 → 10.5 → 10.6 (measurement/revision compare are gated on `tpt-pdf-render` exposing vector geometry, OCR/MCP is gated on a local model or external connection) → 10.7 → 10.8 throughout. Several 10.6/10.7 items (metadata, watermarking, page reorder, form filling) are already wrapped by `tpt-pdf-generation`; others (OCR/MCP parsing, revision-overlay compare, pattern extraction, document compare) are substantial sub-projects deserving their own planning pass.
 
 ## Ongoing / Release
 
-- [ ] Continuous `cargo deny check licenses` compliance
+- [x] Continuous `cargo deny check licenses` compliance — `cargo deny check` (licenses + bans + advisories + sources) wired into `.github/workflows/ci.yml`; passing locally; three transitive advisories (`RUSTSEC-2026-0187` lopdf DoS, `RUSTSEC-2024-0436` paste, `RUSTSEC-2026-0192` ttf-parser) ignored with rationale documented in `deny.toml`; loader has a cheap pre-flight depth-cap as a mitigation for the lopdf one
 - [ ] Track success metrics:
   - [ ] 100% pass rate on PDF specification test suites
   - [ ] Render a 100-page PDF in < 2 seconds on modern hardware

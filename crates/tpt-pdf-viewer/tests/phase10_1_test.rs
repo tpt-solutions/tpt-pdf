@@ -35,8 +35,7 @@ fn build_pdf(pages: &[&str]) -> Vec<u8> {
         let mut resources = Dictionary::new();
         resources.set("Font", Object::Dictionary(fonts));
 
-        let content_id =
-            doc.add_object(LoStream::new(Dictionary::new(), content.clone()));
+        let content_id = doc.add_object(LoStream::new(Dictionary::new(), content.clone()));
         let mut page = Dictionary::new();
         page.set("Type", Object::Name(b"Page".to_vec()));
         page.set("Parent", Object::Reference(pages_id));
@@ -154,7 +153,10 @@ fn render_current_sync_produces_a_bitmap() {
     assert!(bmp.width > 0);
     assert!(bmp.height > 0);
     assert!(!bmp.data.is_empty());
-    assert_eq!(bmp.data.len() as u64, (bmp.width as u64) * (bmp.height as u64) * 4);
+    assert_eq!(
+        bmp.data.len() as u64,
+        (bmp.width as u64) * (bmp.height as u64) * 4
+    );
     let cached = v.renderer().current().expect("renderer should hold bitmap");
     assert_eq!(cached.width, bmp.width);
     assert_eq!(cached.height, bmp.height);

@@ -116,11 +116,7 @@ pub fn vector_heavy() -> Vec<u8> {
                     y2: y + 100.0,
                 },
                 ShapeStyle {
-                    fill: Some(Color::rgb(
-                        col as f32 / 4.0,
-                        row as f32 / 6.0,
-                        0.5,
-                    )),
+                    fill: Some(Color::rgb(col as f32 / 4.0, row as f32 / 6.0, 0.5)),
                     stroke: Some(Color::black()),
                     stroke_width: 0.5,
                 },
@@ -130,8 +126,14 @@ pub fn vector_heavy() -> Vec<u8> {
     for i in 0..20 {
         let f = i as f64 * 10.0;
         page = page.line(
-            Point { x: 50.0 + f, y: 50.0 },
-            Point { x: 50.0 + f + 80.0, y: 130.0 },
+            Point {
+                x: 50.0 + f,
+                y: 50.0,
+            },
+            Point {
+                x: 50.0 + f + 80.0,
+                y: 130.0,
+            },
             LineStyle {
                 color: Color::rgb(0.2, 0.2, 0.2),
                 width: 0.5,
@@ -196,8 +198,7 @@ pub fn encrypted_with_password() -> (Vec<u8>, String) {
 
     let password = "opensesame".to_string();
     let mut encrypted = pdf;
-    encrypt_document(&mut encrypted, &password, 0b1111_1111_1111_1111)
-        .expect("encrypt_document");
+    encrypt_document(&mut encrypted, &password, 0b1111_1111_1111_1111).expect("encrypt_document");
     (save_bytes(&encrypted), password)
 }
 

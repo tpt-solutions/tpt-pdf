@@ -31,6 +31,12 @@ pub enum KeyAction {
     NextTab,
     PreviousTab,
     OpenFile,
+    /// Phase 10.5 polish: enter / leave presentation mode.
+    TogglePresentation,
+    /// Phase 10.5 polish: advance one slide (only meaningful in
+    /// presentation mode).
+    PresentationNext,
+    PresentationPrevious,
 }
 
 /// Default keymap. Embedders can ignore this and roll their own — the
@@ -70,6 +76,9 @@ pub fn default_keymap(action: KeyAction) -> &'static str {
         KeyAction::NextTab => "Ctrl+Tab",
         KeyAction::PreviousTab => "Ctrl+Shift+Tab",
         KeyAction::OpenFile => "Ctrl+o",
+        KeyAction::TogglePresentation => "F5",
+        KeyAction::PresentationNext => "PageDown | Space | ArrowRight",
+        KeyAction::PresentationPrevious => "PageUp | ArrowLeft",
     }
 }
 
@@ -85,9 +94,7 @@ pub fn apply_action(viewer: &mut PdfViewer, action: KeyAction) -> bool {
             viewer.previous_page();
             true
         }
-        KeyAction::JumpFirstPage => {
-            viewer.goto_page(0).is_ok()
-        }
+        KeyAction::JumpFirstPage => viewer.goto_page(0).is_ok(),
         KeyAction::JumpLastPage => {
             let last = viewer.page_count().saturating_sub(1);
             viewer.goto_page(last).is_ok()
@@ -139,6 +146,16 @@ pub fn apply_action(viewer: &mut PdfViewer, action: KeyAction) -> bool {
             false
         }
         KeyAction::OpenFile => false,
+        KeyAction::TogglePresentation => {
+            if viewer.is_presentation_active() {
+                viewer.exit_presentation();
+            } else {
+                viewer.enter_presentation();
+            }
+            true
+        }
+        KeyAction::PresentationNext => viewer.presentation_next(),
+        KeyAction::PresentationPrevious => viewer.presentation_previous(),
     }
 }
 
@@ -377,9 +394,7 @@ pub fn decode_file_uri(uri: &str) -> Option<PathBuf> {
         // Windows drive letter: `file:///C:/foo` → `/C:/foo`; the
         // leading slash is part of the URI encoding, not a true
         // absolute path.
-        if rest.len() >= 2
-            && rest.as_bytes()[0].is_ascii_alphabetic()
-            && rest.as_bytes()[1] == b':'
+        if rest.len() >= 2 && rest.as_bytes()[0].is_ascii_alphabetic() && rest.as_bytes()[1] == b':'
         {
             return Some(PathBuf::from(percent_decode(rest)));
         }
@@ -442,7 +457,9 @@ pub fn classify_drop(payload: &str) -> DropKind {
 /// an [`Io`](tpt_pdf_core::PdfError::Io) error if the read fails and
 /// a [`Parse`](tpt_pdf_core::PdfError::Parse) error if the bytes
 /// aren't a valid PDF.
-pub fn open_dropped_path(path: &std::path::Path) -> tpt_pdf_core::PdfResult<tpt_pdf_core::PdfDocument> {
+pub fn open_dropped_path(
+    path: &std::path::Path,
+) -> tpt_pdf_core::PdfResult<tpt_pdf_core::PdfDocument> {
     let bytes = std::fs::read(path)?;
     tpt_pdf_core::PdfDocument::load(&bytes)
 }
@@ -451,7 +468,9 @@ pub fn open_dropped_path(path: &std::path::Path) -> tpt_pdf_core::PdfResult<tpt_
 /// skipping anything that isn't a PDF. Each opening is independent — a
 /// single failure doesn't abort the rest. Useful when a user drops a
 /// folder of mixed files and you want to silently skip non-PDFs.
-pub fn open_dropped_paths(payloads: &[String]) -> Vec<(PathBuf, tpt_pdf_core::PdfResult<tpt_pdf_core::PdfDocument>)> {
+pub fn open_dropped_paths(
+    payloads: &[String],
+) -> Vec<(PathBuf, tpt_pdf_core::PdfResult<tpt_pdf_core::PdfDocument>)> {
     payloads
         .iter()
         .filter_map(|p| {
@@ -488,13 +507,16 @@ mod tests {
             KeyAction::NextTab,
             KeyAction::PreviousTab,
             KeyAction::OpenFile,
+            KeyAction::TogglePresentation,
+            KeyAction::PresentationNext,
+            KeyAction::PresentationPrevious,
         ] {
             assert!(!default_keymap(action).is_empty());
         }
     }
 
-#[test]
-fn dark_mode_inverts_pixels() {
+    #[test]
+    fn dark_mode_inverts_pixels() {
         let mut dm = DarkMode::new();
         assert!(!dm.enabled());
         let mut buf = vec![10, 20, 30, 255, 100, 150, 200, 128];
@@ -534,7 +556,10 @@ fn dark_mode_inverts_pixels() {
         rf.push(PathBuf::from("b.pdf"));
         rf.push(PathBuf::from("a.pdf")); // moves to top, dedupes b
         rf.push(PathBuf::from("c.pdf"));
-        let names: Vec<String> = rf.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let names: Vec<String> = rf
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
         assert_eq!(names, vec!["c.pdf", "a.pdf"]);
     }
 
@@ -594,10 +619,7 @@ fn dark_mode_inverts_pixels() {
 
     #[test]
     fn open_dropped_paths_skips_non_pdfs() {
-        let pdf = tempfile::Builder::new()
-            .suffix(".pdf")
-            .tempfile()
-            .unwrap();
+        let pdf = tempfile::Builder::new().suffix(".pdf").tempfile().unwrap();
         std::fs::write(pdf.path(), b"%PDF-1.4\nnot really a pdf\n").unwrap();
         let txt = tempfile::Builder::new().suffix(".txt").tempfile().unwrap();
 

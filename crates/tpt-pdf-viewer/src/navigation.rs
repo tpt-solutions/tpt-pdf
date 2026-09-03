@@ -126,37 +126,28 @@ fn action_target(inner: &lopdf::Document, obj: lopdf::Object) -> Option<LinkTarg
         _ => return None,
     };
     match action_name.as_slice() {
-        b"URI" => dict
-            .get(b"URI")
-            .ok()
-            .and_then(|o| match o {
-                lopdf::Object::String(bytes, _) => {
-                    Some(LinkTarget::External(String::from_utf8_lossy(&bytes).into_owned()))
-                }
-                _ => None,
-            }),
+        b"URI" => dict.get(b"URI").ok().and_then(|o| match o {
+            lopdf::Object::String(bytes, _) => Some(LinkTarget::External(
+                String::from_utf8_lossy(&bytes).into_owned(),
+            )),
+            _ => None,
+        }),
         b"GoTo" => dict
             .get(b"D")
             .ok()
             .and_then(|o| resolve_dest(inner, o.clone())),
-        b"Launch" | b"FileSpec" => dict
-            .get(b"F")
-            .ok()
-            .and_then(|o| match o {
-                lopdf::Object::String(bytes, _) => {
-                    Some(LinkTarget::File(String::from_utf8_lossy(&bytes).into_owned()))
-                }
-                lopdf::Object::Dictionary(d) => d
-                    .get(b"F")
-                    .ok()
-                    .and_then(|inner| match inner {
-                        lopdf::Object::String(bytes, _) => {
-                            Some(LinkTarget::File(String::from_utf8_lossy(&bytes).into_owned()))
-                        }
-                        _ => None,
-                    }),
+        b"Launch" | b"FileSpec" => dict.get(b"F").ok().and_then(|o| match o {
+            lopdf::Object::String(bytes, _) => Some(LinkTarget::File(
+                String::from_utf8_lossy(&bytes).into_owned(),
+            )),
+            lopdf::Object::Dictionary(d) => d.get(b"F").ok().and_then(|inner| match inner {
+                lopdf::Object::String(bytes, _) => Some(LinkTarget::File(
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                )),
                 _ => None,
             }),
+            _ => None,
+        }),
         _ => Some(LinkTarget::Other(
             String::from_utf8_lossy(&action_name).into_owned(),
         )),
@@ -325,11 +316,7 @@ pub fn thumbnails(doc: &PdfDocument, dpi: f64) -> Vec<Thumbnail> {
 
 /// Render one page at the given DPI. Returns `None` on failure (and
 /// records nothing — callers decide whether to surface errors).
-pub fn thumbnail_for_page(
-    doc: &PdfDocument,
-    page_1_indexed: usize,
-    dpi: f64,
-) -> Option<Thumbnail> {
+pub fn thumbnail_for_page(doc: &PdfDocument, page_1_indexed: usize, dpi: f64) -> Option<Thumbnail> {
     let page = doc.get_page(page_1_indexed).ok()?;
     let renderer = PageRenderer::new();
     let bitmap: Bitmap = renderer.render_to_bitmap(doc, &page, dpi).ok()?;
@@ -349,8 +336,10 @@ mod tests {
     fn build_pdf() -> Vec<u8> {
         let mut doc = Document::with_version("1.4");
         let pages_id = doc.new_object_id();
-        let content_id =
-            doc.add_object(Stream::new(Dictionary::new(), b"BT /F1 12 Tf 50 700 Td (x) Tj ET".to_vec()));
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"BT /F1 12 Tf 50 700 Td (x) Tj ET".to_vec(),
+        ));
         let mut page = Dictionary::new();
         page.set("Type", Object::Name(b"Page".to_vec()));
         page.set("Parent", Object::Reference(pages_id));

@@ -77,9 +77,7 @@ fn walk_node(
                 lopdf::Object::String(bytes, _) => {
                     Some(String::from_utf8_lossy(&bytes).into_owned())
                 }
-                lopdf::Object::Name(bytes) => {
-                    Some(String::from_utf8_lossy(bytes).into_owned())
-                }
+                lopdf::Object::Name(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
                 _ => None,
             })
             .unwrap_or_default();

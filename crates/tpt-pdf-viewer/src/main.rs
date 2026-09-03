@@ -13,9 +13,7 @@ use tpt_pdf_viewer::PdfViewer;
 fn main() -> tpt_pdf_viewer::PdfResult<()> {
     let mut args = std::env::args().skip(1);
     let path = args.next().ok_or_else(|| {
-        tpt_pdf_core::PdfError::Viewer(
-            "usage: tpt-pdf-viewer <input.pdf> [output.png]".into(),
-        )
+        tpt_pdf_core::PdfError::Viewer("usage: tpt-pdf-viewer <input.pdf> [output.png]".into())
     })?;
     let output: Option<PathBuf> = args.next().map(PathBuf::from);
 

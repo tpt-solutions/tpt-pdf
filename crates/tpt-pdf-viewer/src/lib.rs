@@ -15,9 +15,15 @@
 
 pub mod annotations;
 pub mod app;
+pub mod compliance_report;
+pub mod editing;
+pub mod eyedropper;
 pub mod fixtures;
+pub mod measurement;
 pub mod navigation;
 pub mod outlines;
+pub mod password;
+pub mod persist;
 pub mod render_pipeline;
 pub mod search;
 pub mod shell;
@@ -26,16 +32,41 @@ pub use annotations::{
     annotations, annotations_on_page, form_fields, Annotation, FormFieldKind, ShapeKind,
     TextMarkupKind,
 };
-pub use fixtures::{encrypted_with_password, form_like, load as load_fixture, malformed, multi_page, simple, vector_heavy, FIXTURE_NAMES};
 pub use app::{DisplayMode, GpuRenderer, PdfViewer, RenderTargetSize, ViewerErrorKind, Viewport};
+pub use compliance_report::{run_compliance_report, ComplianceReport};
+pub use eyedropper::{
+    pdf_point_to_device, sample_bitmap, sample_bitmap_3x3, ColorSample, Rgba8,
+};
+pub use persist::{
+    persist_overlay, persist_overlay_to_bytes, AnnotationWriteReport,
+};
+pub use password::{
+    remove_open_password, set_open_password, OwnerPermissions, SetPasswordResult,
+};
+pub use editing::{
+    build_accessible_summary, character_index, fill_form, form_tab_order, handle_file_drop,
+    handle_file_drops, select_text_on_page, AccessibleHeading, AccessibleSummary, CharacterHit,
+    CommentReply, EditingOverlay, FileDropEvent, FileDropOutcome, FormFiller, FormValue, InkStroke,
+    OverlayAnnotation, PresentationMode, PresentationState, Rect, Rgb,
+    ShapeKind as OverlayShapeKind, StampImage, TextSelection, VisualSignatureKind,
+};
+pub use fixtures::{
+    encrypted_with_password, form_like, load as load_fixture, malformed, multi_page, simple,
+    vector_heavy, FIXTURE_NAMES,
+};
+pub use measurement::{
+    format_area, format_length, to_geojson, Calibration, GeoJsonFeature, GeoJsonFeatureCollection,
+    GeoJsonGeometry, GeoJsonProperties, GeoJsonValue, Measurement, MeasurementController,
+    MeasurementDraft, MeasurementKind, MeasurementSet, Unit,
+};
 pub use navigation::{
     all_links, links_on_page, thumbnail_for_page, thumbnails, History, HistoryEntry, LinkTarget,
     PageLink, Thumbnail,
 };
 pub use outlines::{outlines, OutlineEntry};
 pub use render_pipeline::{
-    CacheStats, JobPriority, PageCache, Prefetcher, RenderConfig, RenderPool, RenderRequest,
-    RenderedBitmap, RenderedPage, TileGrid, TileSpec, render_tile,
+    render_tile, CacheStats, JobPriority, PageCache, Prefetcher, RenderConfig, RenderPool,
+    RenderRequest, RenderedBitmap, RenderedPage, TileGrid, TileSpec,
 };
 pub use search::{search, search_page, SearchController, SearchHit};
 pub use shell::{
