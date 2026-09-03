@@ -1,21 +1,44 @@
+//! Minimal CLI entry point for the `tpt-pdf-viewer` binary.
+//!
+//! Reads a PDF path from argv, loads it, renders page 1 to a bitmap,
+//! and writes the result to stdout / a PNG path. The full winit/wgpu
+//! event loop is layered in once the MVP tests pass on every supported
+//! platform.
+
+use std::path::PathBuf;
+
 use tpt_pdf_core::PdfDocument;
 use tpt_pdf_viewer::PdfViewer;
 
 fn main() -> tpt_pdf_viewer::PdfResult<()> {
-    let args: Vec<String> = std::env::args().collect();
-    let path = args.get(1).map(|s| s.as_str());
+    let mut args = std::env::args().skip(1);
+    let path = args.next().ok_or_else(|| {
+        tpt_pdf_core::PdfError::Viewer(
+            "usage: tpt-pdf-viewer <input.pdf> [output.png]".into(),
+        )
+    })?;
+    let output: Option<PathBuf> = args.next().map(PathBuf::from);
 
-    let document = match path {
+    let data = std::fs::read(&path)?;
+    let document = PdfDocument::load(&data)?;
+    let mut viewer = PdfViewer::new(document)?;
+    let bitmap = viewer.render_current_sync()?;
+    match output {
         Some(p) => {
-            let data = std::fs::read(p)?;
-            PdfDocument::load(&data)?
+            bitmap.save_as_png(&p)?;
+            eprintln!(
+                "rendered page 1 ({}x{}) to {}",
+                bitmap.width,
+                bitmap.height,
+                p.display()
+            );
         }
         None => {
-            eprintln!("Usage: tpt-pdf-viewer <file.pdf>");
-            std::process::exit(1);
+            eprintln!(
+                "rendered page 1 ({}x{}), no output path supplied",
+                bitmap.width, bitmap.height
+            );
         }
-    };
-
-    let mut viewer = PdfViewer::new(document)?;
+    }
     viewer.run()
 }

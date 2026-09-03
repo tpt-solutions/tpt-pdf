@@ -150,6 +150,13 @@ struct TptPdfRect tpt_pdf_document_page_media_box(struct TptPdfPdfDocument *doc,
                                                   size_t page_number);
 
 /*
+ Convenience: load a PDF from a path on disk. Returns NULL on failure;
+ the caller must inspect [`crate::tpt_pdf_last_error_message`] for
+ details.
+ */
+struct TptPdfPdfDocument *tpt_pdf_document_load_from_file(const uint8_t *path);
+
+/*
  Convenience: write a document straight to disk. Returns 0 on success or a
  non-zero [`crate::ErrorCode`].
  */

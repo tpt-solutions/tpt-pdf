@@ -101,8 +101,10 @@ fn render_tile_crops_correctly() {
     assert_eq!(out.height, 40);
     let expected = full.data[20 * 100 * 4 + 10 * 4];
     assert_eq!(out.data[0], expected);
-    let expected_last = full.data[20 * 100 * 4 + 39 * 4];
-    assert_eq!(out.data[26], expected_last);
+    // Last pixel of the first row lives at column offset (30-1) in the
+    // cropped tile, byte index (30-1)*4 within the cropped tile data.
+    let expected_last = full.data[20 * 100 * 4 + (10 + 30 - 1) * 4];
+    assert_eq!(out.data[(30 - 1) * 4], expected_last);
 }
 
 #[test]
@@ -215,7 +217,15 @@ fn render_pool_invalidate_page_drops_cache_entries() {
     let pool = RenderPool::new(Arc::clone(&doc), &RenderConfig::default());
     pool.submit_page(1, 72.0, JobPriority::User);
     pool.submit_page(2, 72.0, JobPriority::User);
-    let _ = pool.wait_for_completion(Duration::from_secs(5));
+    // `wait_for_completion` returns after the FIRST completion; loop
+    // until both pages have settled into the cache so this isn't a race.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        let _ = pool.wait_for_completion(Duration::from_millis(200));
+        if pool.cache().len() >= 2 {
+            break;
+        }
+    }
     let cache: Arc<PageCache> = pool.cache();
     let pre: usize = cache.len();
     assert!(pre >= 2, "expected at least 2 cache entries, got {pre}");

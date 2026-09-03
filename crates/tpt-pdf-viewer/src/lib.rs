@@ -13,12 +13,30 @@
 // forms, OCR/MCP integration, etc.) live in their own feature-gated
 //! crates once they are migrated from the previous viewer skeleton.
 
+pub mod annotations;
 pub mod app;
+pub mod navigation;
+pub mod outlines;
 pub mod render_pipeline;
+pub mod search;
+pub mod shell;
 
-pub use app::{GpuRenderer, PdfViewer};
+pub use annotations::{
+    annotations, annotations_on_page, form_fields, Annotation, FormFieldKind, ShapeKind,
+    TextMarkupKind,
+};
+pub use app::{DisplayMode, GpuRenderer, PdfViewer, RenderTargetSize, Viewport};
+pub use navigation::{
+    all_links, links_on_page, thumbnail_for_page, thumbnails, History, HistoryEntry, LinkTarget,
+    PageLink, Thumbnail,
+};
+pub use outlines::{outlines, OutlineEntry};
 pub use render_pipeline::{
     CacheStats, JobPriority, PageCache, Prefetcher, RenderConfig, RenderPool, RenderRequest,
     RenderedBitmap, RenderedPage, TileGrid, TileSpec, render_tile,
+};
+pub use search::{search, search_page, SearchController, SearchHit};
+pub use shell::{
+    apply_action, default_keymap, DarkMode, KeyAction, RecentFiles, Tab, TabManager,
 };
 pub use tpt_pdf_core::{PdfError, PdfResult};

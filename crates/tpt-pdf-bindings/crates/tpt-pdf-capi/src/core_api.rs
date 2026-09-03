@@ -123,6 +123,41 @@ pub unsafe extern "C" fn tpt_pdf_document_page_media_box(
     })
 }
 
+/// Convenience: load a PDF from a path on disk. Returns NULL on failure;
+/// the caller must inspect [`crate::tpt_pdf_last_error_message`] for
+/// details.
+#[no_mangle]
+pub unsafe extern "C" fn tpt_pdf_document_load_from_file(
+    path: *const u8,
+) -> *mut PdfDocument {
+    run_ffi(|slot| {
+        if path.is_null() {
+            write_err(slot, b"null path".to_vec());
+            return Err(ErrorCode::InvalidArgument);
+        }
+        let cstr = std::ffi::CStr::from_ptr(path as *const i8);
+        let path_str = match cstr.to_str() {
+            Ok(s) => s,
+            Err(_) => {
+                write_err(slot, b"path is not valid UTF-8".to_vec());
+                return Err(ErrorCode::InvalidArgument);
+            }
+        };
+        let data = std::fs::read(path_str).map_err(|e| {
+            write_err(slot, format!("read {path_str} failed: {e}").into_bytes());
+            ErrorCode::Io
+        })?;
+        match CorePdfDocument::load(&data) {
+            Ok(doc) => Ok(Box::into_raw(Box::new(DocumentInner(doc))) as *mut PdfDocument),
+            Err(e) => {
+                write_err(slot, format!("parse failed: {e}").into_bytes());
+                Err(ErrorCode::Parse)
+            }
+        }
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
 /// Convenience: write a document straight to disk. Returns 0 on success or a
 /// non-zero [`crate::ErrorCode`].
 #[no_mangle]
