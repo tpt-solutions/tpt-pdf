@@ -348,6 +348,9 @@ impl PdfUAValidator {
                 s.content = updated.into_bytes();
             }
         }
+        // Build (or rebuild) the structure tree so the catalog has a
+        // /StructTreeRoot and each page has a /StructParents index.
+        crate::structtree::build_structure_tree(doc)?;
         Ok(())
     }
 }

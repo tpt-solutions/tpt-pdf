@@ -25,7 +25,7 @@ pub fn build_structure_tree(doc: &mut PdfDocument) -> crate::PdfResult<(u32, u16
         .inner
         .as_mut()
         .ok_or_else(|| crate::PdfError::Generation("no inner document".into()))?;
-    let catalog_id = crate::compliance::find_catalog_id_for_module(inner)?;
+    let catalog_id = crate::compliance::find_catalog_id(inner)?;
     // Count pages and allocate StructParents indices.
     let page_ids: Vec<(u32, u16)> = collect_page_ids(inner);
     // Build a `<Document>` element, then a `<P>` per page, then a `<Span>`

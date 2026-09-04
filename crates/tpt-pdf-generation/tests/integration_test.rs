@@ -497,14 +497,22 @@ fn pdf_a_make_compliant_adds_output_intent() {
         "output-intent error not resolved by make_compliant, errors={:?}",
         report.errors
     );
-    // And the catalog should now have an OutputIntents array.
     let inner = doc.inner.as_ref().expect("inner");
-    let catalog_id = inner.trailer.get(b"Root").ok().and_then(|o| o.as_reference().ok()).expect("root");
+    let catalog_id = inner
+        .trailer
+        .get(b"Root")
+        .ok()
+        .and_then(|o| o.as_reference().ok())
+        .expect("root");
     let catalog = match inner.objects.get(&catalog_id) {
         Some(Object::Dictionary(d)) => d,
         _ => panic!("catalog not dict"),
     };
-    let oi = catalog.get(b"OutputIntents").ok().and_then(|o| o.as_array().ok()).expect("OutputIntents array");
+    let oi = catalog
+        .get(b"OutputIntents")
+        .ok()
+        .and_then(|o| o.as_array().ok())
+        .expect("OutputIntents array");
     assert!(!oi.is_empty(), "OutputIntents should not be empty");
 }
 
@@ -521,7 +529,6 @@ fn pdf_a_make_compliant_creates_minimal_srgb_icc_stream() {
     let mut found_icc = false;
     for (_id, obj) in inner.objects.iter() {
         if let Object::Stream(s) = obj {
-            // ICC profile streams carry /N = number of components.
             if s.dict.has(b"N") {
                 assert!(s.content.len() >= 128, "ICC stream should be at least 128 bytes");
                 found_icc = true;
@@ -529,4 +536,50 @@ fn pdf_a_make_compliant_creates_minimal_srgb_icc_stream() {
         }
     }
     assert!(found_icc, "no ICC profile stream registered after make_compliant");
+}
+
+#[test]
+fn pdf_ua_make_accessible_builds_structure_tree() {
+    let mut builder = PdfBuilder::new();
+    let page = PageBuilder::new().text("x", black_text(12.0));
+    builder.add_page(page);
+    let mut doc = builder.build().expect("build");
+    PdfUAValidator::new().make_accessible(&mut doc).expect("make_accessible");
+
+    let inner = doc.inner.as_ref().expect("inner");
+    let catalog_id = inner
+        .trailer
+        .get(b"Root")
+        .ok()
+        .and_then(|o| o.as_reference().ok())
+        .expect("root");
+    let catalog = match inner.objects.get(&catalog_id) {
+        Some(Object::Dictionary(d)) => d,
+        _ => panic!("catalog not dict"),
+    };
+    // StructTreeRoot must be present and reference a Document element.
+    let struct_root = catalog
+        .get(b"StructTreeRoot")
+        .ok()
+        .and_then(|o| o.as_reference().ok())
+        .expect("StructTreeRoot ref");
+    let root = match inner.objects.get(&struct_root) {
+        Some(Object::Dictionary(d)) => d,
+        _ => panic!("StructTreeRoot not dict"),
+    };
+    let doc_elem_ref = root
+        .get(b"K")
+        .ok()
+        .and_then(|o| o.as_reference().ok())
+        .expect("Document element ref");
+    let doc_elem = match inner.objects.get(&doc_elem_ref) {
+        Some(Object::Dictionary(d)) => d,
+        _ => panic!("Document elem not dict"),
+    };
+    let s_name = doc_elem
+        .get(b"S")
+        .ok()
+        .and_then(|o| o.as_name().ok())
+        .expect("Document /S");
+    assert_eq!(s_name, b"Document");
 }
