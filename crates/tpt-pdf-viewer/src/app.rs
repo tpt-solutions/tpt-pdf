@@ -198,6 +198,7 @@ pub struct PdfViewer {
     overlay: EditingOverlay,
     presentation: PresentationMode,
     measurement: MeasurementController,
+    ocr_engine: Arc<dyn OcrEngine>,
 }
 
 impl PdfViewer {

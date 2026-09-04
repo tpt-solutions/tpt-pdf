@@ -22,11 +22,11 @@
 //! assert!((length_mm - 1.0).abs() < 1e-6);
 //! ```
 //!
-//! The module deliberately does **not** depend on `tpt-pdf-render`'s
-//! vector geometry (which is a separate later todo). Everything here
-//! works on raw PDF user-space points the user clicks on; an
-//! auto-snap-to-edges pass can be layered in once the render crate
-//! exposes vector paths.
+//! Auto-snap: pair the controller with an [`AutoSnapper`] built from
+//! `tpt_pdf_render::PageRenderer::collect_geometry` to land clicks on
+//! the nearest vector feature (vertex or on-line projection) within a
+//! tolerance. The module's measurement data model is unchanged — the
+//! snapper only adjusts the *input* click coordinate.
 
 use serde::{Deserialize, Serialize};
 
@@ -881,6 +881,183 @@ pub enum GeoJsonValue {
 }
 
 // =====================================================================
+// Auto-snap (Phase 10.6 completion)
+// =====================================================================
+
+use tpt_pdf_render::{GeometryKind, GeometryPath, PageGeometry, PathSegment};
+
+/// What a successful snap resolves to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SnapHit {
+    /// Nearest path vertex (endpoint of any line / cubic segment, or
+    /// a subpath start).
+    Vertex { user: [f64; 2] },
+    /// Closest point on a straight line segment between two vertices.
+    OnLine { user: [f64; 2] },
+    /// Intersection of two segments (line-line or line-line within a
+    /// tolerance). Not currently emitted by `AutoSnapper::snap` — kept
+    /// for callers that want to layer their own segment intersection
+    /// pass.
+    Intersection { user: [f64; 2] },
+}
+
+/// Snaps a PDF-user-space click to the nearest vector feature within a
+/// tolerance. Built on top of `PageGeometry` collected from
+/// `tpt-pdf_render::PageRenderer::collect_geometry`.
+///
+/// Two passes:
+///   1. **Vertex pass**: scan every path's segment endpoints; the
+///      closest endpoint within `tolerance` wins.
+///   2. **On-line pass**: for every line segment, project the click
+///      onto the line and accept the projection if it's within
+///      `tolerance` of the click AND within the segment's bounds.
+///      Picks the closest hit across all segments.
+///
+/// The auto-snap only considers Fill and Stroke geometry (clip paths
+/// are infrastructure, not visible features).
+pub struct AutoSnapper<'a> {
+    geom: &'a PageGeometry,
+    tolerance: f64,
+}
+
+impl<'a> AutoSnapper<'a> {
+    pub fn new(geom: &'a PageGeometry, tolerance: f64) -> Self {
+        Self { geom, tolerance }
+    }
+
+    /// Try to snap `click` (PDF user space) to a vertex or on-line
+    /// point. Returns the closest hit within `tolerance`, or `None`.
+    pub fn snap(&self, click: [f64; 2]) -> Option<SnapHit> {
+        let mut best_vertex: Option<(f64, [f64; 2])> = None;
+        let mut best_online: Option<(f64, [f64; 2])> = None;
+
+        for path in &self.geom.paths {
+            if !matches!(path.kind, GeometryKind::Fill | GeometryKind::Stroke) {
+                continue;
+            }
+            let pts = vertices_of(&path.segments);
+            for &v in &pts {
+                let d = dist2(v, click);
+                if d <= self.tolerance * self.tolerance {
+                    if best_vertex.map_or(true, |(bd, _)| d < bd) {
+                        best_vertex = Some((d, v));
+                    }
+                }
+            }
+            for w in pts.windows(2) {
+                if let Some(p) = project_on_segment(click, w[0], w[1]) {
+                    let d = dist2(p, click);
+                    if d <= self.tolerance * self.tolerance {
+                        if best_online.map_or(true, |(bd, _)| d < bd) {
+                            best_online = Some((d, p));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Vertices beat on-line projections at the same distance so
+        // that "snap to a corner" wins over "snap to the line near a
+        // corner".
+        match (best_vertex, best_online) {
+            (Some((d, v)), Some((d2, _))) if d <= d2 => Some(SnapHit::Vertex { user: v }),
+            (Some((_, v)), _) => Some(SnapHit::Vertex { user: v }),
+            (None, Some((_, p))) => Some(SnapHit::OnLine { user: p }),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Project `click` onto the segment from `a` to `b`, clamped to the
+/// segment. Returns `None` if the closest point on the line is outside
+/// the segment's parametric range `[0, 1]`.
+fn project_on_segment(click: [f64; 2], a: [f64; 2], b: [f64; 2]) -> Option<[f64; 2]> {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    if len2 <= 0.0 {
+        return None;
+    }
+    let ap = [click[0] - a[0], click[1] - a[1]];
+    let t = (ap[0] * ab[0] + ap[1] * ab[1]) / len2;
+    if t < 0.0 || t > 1.0 {
+        return None;
+    }
+    Some([a[0] + t * ab[0], a[1] + t * ab[1]])
+}
+
+fn dist2(a: [f64; 2], b: [f64; 2]) -> f64 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    dx * dx + dy * dy
+}
+
+fn vertices_of(segments: &[PathSegment]) -> Vec<[f64; 2]> {
+    let mut pts = Vec::with_capacity(segments.len());
+    let mut start: Option<[f64; 2]> = None;
+    let mut cur: Option<[f64; 2]> = None;
+    for s in segments {
+        match *s {
+            PathSegment::MoveTo(x, y) => {
+                let v = [x as f64, y as f64];
+                pts.push(v);
+                start = Some(v);
+                cur = Some(v);
+            }
+            PathSegment::LineTo(x, y) => {
+                let v = [x as f64, y as f64];
+                pts.push(v);
+                cur = Some(v);
+            }
+            PathSegment::CubicTo(x1, y1, _x2, _y2, x3, y3) => {
+                // Curve endpoints only — the auto-snap treats curves
+                // as their endpoints; snapping onto a curve's belly
+                // would require sampling the cubic, which is overkill
+                // for the CAD-redline case this targets.
+                pts.push([x1 as f64, y1 as f64]);
+                pts.push([x3 as f64, y3 as f64]);
+                cur = Some([x3 as f64, y3 as f64]);
+            }
+            PathSegment::Close => {
+                if let (Some(s), Some(c)) = (start, cur) {
+                    if dist2(s, c) > f64::EPSILON {
+                        pts.push(s);
+                    }
+                }
+            }
+        }
+    }
+    pts
+}
+
+impl MeasurementController {
+    /// Click with auto-snap. Same semantics as [`click`], but the
+    /// supplied point is first run through the snapper so the user
+    /// lands on a vector feature if one is within `snapper.tolerance`.
+    /// `snapper` may be `None` for raw clicks.
+    pub fn click_snapped(
+        &mut self,
+        page_1_indexed: usize,
+        point: [f64; 2],
+        snapper: Option<&AutoSnapper>,
+    ) -> Option<usize> {
+        let snapped = snapper
+            .and_then(|s| s.snap(point))
+            .map(|h| match h {
+                SnapHit::Vertex { user } | SnapHit::OnLine { user } | SnapHit::Intersection { user } => user,
+            })
+            .unwrap_or(point);
+        self.click(page_1_indexed, snapped)
+    }
+
+    /// True if the controller is currently inside a click-to-finish
+    /// segment draft (waiting on the second click to commit). Useful
+    /// for the UI to show a preview line from the snapped start.
+    pub fn is_draft_segment(&self) -> bool {
+        matches!(self.draft, MeasurementDraft::Segment { .. })
+    }
+}
+
+// =====================================================================
 // Tests
 // =====================================================================
 
@@ -1159,5 +1336,124 @@ mod tests {
         assert_eq!(m.label(), Some("door width"));
         m.set_label("");
         assert!(m.label().is_none());
+    }
+
+    fn geom_with_stroked_line(a: [f64; 2], b: [f64; 2]) -> PageGeometry {
+        PageGeometry {
+            paths: vec![GeometryPath {
+                segments: vec![
+                    PathSegment::MoveTo(a[0] as f32, a[1] as f32),
+                    PathSegment::LineTo(b[0] as f32, b[1] as f32),
+                ],
+                kind: GeometryKind::Stroke,
+                even_odd: false,
+                color: None,
+            }],
+            pixel_width: 612,
+            pixel_height: 792,
+            media_box: [0.0, 0.0, 612.0, 792.0],
+            dpi: 72.0,
+        }
+    }
+
+    #[test]
+    fn autosnap_finds_nearby_vertex() {
+        let g = geom_with_stroked_line([10.0, 100.0], [200.0, 100.0]);
+        let s = AutoSnapper::new(&g, 5.0);
+        // Within tolerance of (10, 100) but not the line.
+        let hit = s.snap([11.5, 102.0]).expect("should snap to vertex");
+        match hit {
+            SnapHit::Vertex { user } => {
+                assert!((user[0] - 10.0).abs() < 1e-6);
+                assert!((user[1] - 100.0).abs() < 1e-6);
+            }
+            other => panic!("expected Vertex, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn autosnap_finds_on_line_projection() {
+        let g = geom_with_stroked_line([0.0, 100.0], [300.0, 100.0]);
+        let s = AutoSnapper::new(&g, 5.0);
+        // Click above the midpoint of the line, no vertex nearby.
+        let hit = s.snap([150.0, 103.0]).expect("should snap to line");
+        match hit {
+            SnapHit::OnLine { user } => {
+                assert!((user[0] - 150.0).abs() < 1e-6);
+                assert!((user[1] - 100.0).abs() < 1e-6);
+            }
+            other => panic!("expected OnLine, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn autosnap_rejects_outside_tolerance() {
+        let g = geom_with_stroked_line([0.0, 100.0], [300.0, 100.0]);
+        let s = AutoSnapper::new(&g, 5.0);
+        // 50 pt above the line — way outside tolerance.
+        assert!(s.snap([150.0, 150.0]).is_none());
+    }
+
+    #[test]
+    fn autosnap_vertex_beats_online_at_equal_distance() {
+        let g = geom_with_stroked_line([0.0, 100.0], [300.0, 100.0]);
+        let s = AutoSnapper::new(&g, 5.0);
+        // Click 4 pt off the (0, 100) endpoint vertically — within
+        // tolerance of both the vertex and the line, but the vertex
+        // is exactly at the same Euclidean distance as any other
+        // candidate, so the implementation picks the vertex.
+        let hit = s.snap([0.0, 96.0]).expect("should snap");
+        match hit {
+            SnapHit::Vertex { user } => {
+                assert!((user[0] - 0.0).abs() < 1e-6);
+                assert!((user[1] - 100.0).abs() < 1e-6);
+            }
+            other => panic!("expected Vertex, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn autosnap_ignores_clip_paths() {
+        let g = PageGeometry {
+            paths: vec![GeometryPath {
+                segments: vec![
+                    PathSegment::MoveTo(50.0, 50.0),
+                    PathSegment::LineTo(60.0, 60.0),
+                ],
+                kind: GeometryKind::Clip,
+                even_odd: false,
+                color: None,
+            }],
+            pixel_width: 612,
+            pixel_height: 792,
+            media_box: [0.0, 0.0, 612.0, 792.0],
+            dpi: 72.0,
+        };
+        let s = AutoSnapper::new(&g, 100.0);
+        assert!(s.snap([55.0, 55.0]).is_none());
+    }
+
+    #[test]
+    fn controller_click_snapped_uses_snapper() {
+        let g = geom_with_stroked_line([100.0, 100.0], [200.0, 100.0]);
+        let s = AutoSnapper::new(&g, 5.0);
+        let mut c = MeasurementController::new();
+        // First click on the left endpoint (within snap tolerance).
+        c.click_snapped(1, [100.5, 99.5], Some(&s));
+        assert!(c.is_draft_segment());
+        // Second click snaps onto the right endpoint.
+        c.click_snapped(1, [200.4, 100.6], Some(&s));
+        assert!(c.set().measurements().len() == 1);
+        // The committed segment should connect the two snapped
+        // endpoints exactly.
+        let m = &c.set().measurements()[0];
+        if let Measurement::Segment { rect, .. } = m {
+            assert!((rect[0] - 100.0).abs() < 1e-6);
+            assert!((rect[1] - 100.0).abs() < 1e-6);
+            assert!((rect[2] - 200.0).abs() < 1e-6);
+            assert!((rect[3] - 100.0).abs() < 1e-6);
+        } else {
+            panic!("expected Segment measurement");
+        }
     }
 }

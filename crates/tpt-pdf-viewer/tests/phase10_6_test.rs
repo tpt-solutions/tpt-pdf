@@ -7,9 +7,10 @@
 
 use lopdf::{Dictionary, Document, Object, Stream as LoStream};
 use tpt_pdf_core::PdfDocument;
+use tpt_pdf_render::PageRenderer;
 use tpt_pdf_viewer::{
-    format_length, to_geojson, Calibration, Measurement, MeasurementController, MeasurementKind,
-    MeasurementSet, PdfViewer, Unit,
+    format_length, measurement::AutoSnapper, to_geojson, Calibration, Measurement,
+    MeasurementController, MeasurementKind, MeasurementSet, PdfViewer, Unit,
 };
 
 fn build_two_page_pdf() -> Vec<u8> {
@@ -246,4 +247,83 @@ fn calibration_identity_with_no_unit_set() {
     set.set_calibration(Some(Calibration::default_for(Unit::Millimeter)));
     let mm = Unit::Millimeter.from_points(pts, set.calibration());
     assert!((mm - 25.4).abs() < 1e-9);
+}
+
+#[test]
+fn autosnap_end_to_end_on_real_pdf() {
+    // Build a PDF whose only content stream is two stroked lines so
+    // the auto-snap has clean features to lock onto.
+    let mut doc = Document::with_version("1.4");
+    let pages_id = doc.new_object_id();
+    // Two horizontal lines: y=200 from x=100..300, and y=400 from
+    // x=100..300. Snap target: a click just above (300, 400) should
+    // resolve to (300, 400).
+    let content = b"\
+        1 w \
+        100 200 m 300 200 l S \
+        100 400 m 300 400 l S"
+        .to_vec();
+    let content_id = doc.add_object(LoStream::new(Dictionary::new(), content));
+    let mut page = Dictionary::new();
+    page.set("Type", Object::Name(b"Page".to_vec()));
+    page.set("Parent", Object::Reference(pages_id));
+    page.set(
+        "MediaBox",
+        Object::Array(vec![0.into(), 0.into(), 612.into(), 792.into()]),
+    );
+    page.set("Contents", Object::Reference(content_id));
+    let page_id = doc.add_object(Object::Dictionary(page));
+    let mut pages = Dictionary::new();
+    pages.set("Type", Object::Name(b"Pages".to_vec()));
+    pages.set("Count", Object::Integer(1));
+    pages.set("Kids", Object::Array(vec![Object::Reference(page_id)]));
+    doc.objects
+        .insert(pages_id, Object::Dictionary(pages));
+    let mut catalog = Dictionary::new();
+    catalog.set("Type", Object::Name(b"Catalog".to_vec()));
+    catalog.set("Pages", Object::Reference(pages_id));
+    let catalog_id = doc.add_object(Object::Dictionary(catalog));
+    doc.trailer.set("Root", Object::Reference(catalog_id));
+    let mut buf = Vec::new();
+    doc.save_to(&mut buf).unwrap();
+
+    let pdf = PdfDocument::load(&buf).unwrap();
+    let page = pdf.get_page(1).unwrap();
+
+    // Render and collect geometry, then convert to user space.
+    let bitmap = PageRenderer::new().render_to_bitmap(&pdf, &page, 72.0).unwrap();
+    let geom = PageRenderer::new()
+        .collect_geometry(&pdf, &page, 72.0)
+        .unwrap()
+        .to_user_space();
+    assert!(!geom.paths.is_empty(), "expected captured paths");
+
+    // Snap to the right endpoint of the y=400 line.
+    let snapper = AutoSnapper::new(&geom, 5.0);
+    let hit = snapper.snap([301.0, 403.0]).expect("should snap");
+    match hit {
+        tpt_pdf_viewer::measurement::SnapHit::Vertex { user } => {
+            assert!((user[0] - 300.0).abs() < 1e-6);
+            assert!((user[1] - 400.0).abs() < 1e-6);
+        }
+        other => panic!("expected Vertex, got {other:?}"),
+    }
+
+    // Drive a controller through the snapper end-to-end.
+    let mut c = MeasurementController::new();
+    c.click_snapped(1, [99.0, 200.0], Some(&snapper));
+    c.click_snapped(1, [299.0, 400.0], Some(&snapper));
+    assert_eq!(c.set().measurements().len(), 1);
+    let m = &c.set().measurements()[0];
+    if let Measurement::Segment { rect, .. } = m {
+        // Both endpoints should land exactly on the line vertices
+        // (100, 200) and (300, 400).
+        assert!((rect[0] - 100.0).abs() < 1e-6);
+        assert!((rect[1] - 200.0).abs() < 1e-6);
+        assert!((rect[2] - 300.0).abs() < 1e-6);
+        assert!((rect[3] - 400.0).abs() < 1e-6);
+        let _ = bitmap; // silence unused warning if compile elides
+    } else {
+        panic!("expected Segment measurement");
+    }
 }

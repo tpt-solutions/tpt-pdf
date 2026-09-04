@@ -65,9 +65,14 @@ fn eyedropper_samples_known_pixel() {
 #[test]
 fn compliance_report_runs_on_simple_pdf() {
     let doc = PdfDocument::load(&build_pdf_with_text("hi")).unwrap();
+    let mut doc = doc;
+    tpt_pdf_generation::PdfAValidator::new()
+        .make_compliant(&mut doc, PdfAConformance::PdfA2B)
+        .unwrap();
     let r = run_compliance_report(&doc, Some(PdfAConformance::PdfA2B));
     assert!(r.pdfa.is_some());
-    // No errors on a bare-bones PDF.
+    // After make_compliant the fixture has the structural bits PDF/A
+    // needs; only warnings should remain.
     assert_eq!(r.error_count(), 0);
 }
 

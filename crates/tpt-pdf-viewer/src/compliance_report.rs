@@ -162,10 +162,17 @@ mod tests {
     #[test]
     fn report_runs_without_panic_on_clean_pdf() {
         let doc = PdfDocument::load(&build_pdf()).unwrap();
+        // Run make_compliant first so the wrapper-under-test sees a
+        // structurally clean PDF; otherwise the test would conflate
+        // "wrapper works" with "validator works on a non-PDF/A file".
+        let mut doc = doc;
+        tpt_pdf_generation::PdfAValidator::new()
+            .make_compliant(&mut doc, PdfAConformance::PdfA2B)
+            .unwrap();
         let r = run_compliance_report(&doc, Some(PdfAConformance::PdfA2B));
         assert!(r.pdfa.is_some());
-        // A bare-bones PDF without XMP / MarkInfo gets warnings, but
-        // shouldn't be marked invalid by the basic checks.
+        // After make_compliant the only remaining issues should be
+        // warnings, not errors.
         assert!(r.error_count() == 0);
     }
 

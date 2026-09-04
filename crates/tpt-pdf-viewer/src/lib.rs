@@ -22,6 +22,7 @@ pub mod eyedropper;
 pub mod fixtures;
 pub mod measurement;
 pub mod navigation;
+pub mod ocr;
 pub mod outlines;
 pub mod password;
 pub mod persist;
@@ -62,6 +63,9 @@ pub use navigation::{
     all_links, links_on_page, thumbnail_for_page, thumbnails, History, HistoryEntry, LinkTarget,
     PageLink, Thumbnail,
 };
+pub use ocr::{ocr_page, NullOcrEngine, OcrEngine, OcrError, OcrLine, OcrPageResult};
+#[cfg(feature = "ocr-tesseract")]
+pub use ocr::TesseractOcrEngine;
 pub use outlines::{outlines, OutlineEntry};
 pub use password::{remove_open_password, set_open_password, OwnerPermissions, SetPasswordResult};
 pub use persist::{persist_overlay, persist_overlay_to_bytes, AnnotationWriteReport};

@@ -11,6 +11,12 @@ repository.workspace = true
 name = "tpt-pdf-viewer"
 path = "src/main.rs"
 
+[features]
+default = []
+# Enable Tesseract-backed OCR engine. The engine shells out to the
+# `tesseract` CLI which must be installed separately.
+ocr-tesseract = []
+
 [dependencies]
 tpt-pdf-core = { path = "../tpt-pdf-core" }
 tpt-pdf-render = { path = "../tpt-pdf-render" }

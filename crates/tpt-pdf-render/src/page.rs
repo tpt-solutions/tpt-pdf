@@ -1,6 +1,7 @@
 use tpt_pdf_core::{Page, PdfDocument};
 
 use crate::executor::{GraphicsState, Matrix, OperatorExecutor, RenderResources};
+use crate::geometry::{collect_page_geometry, PageGeometry};
 use crate::target::{Bitmap, BitmapRenderTarget};
 use image::ImageEncoder;
 
@@ -83,6 +84,17 @@ impl PageRenderer {
         Err(crate::PdfError::Unsupported(
             "PostScript output is implemented in Phase 9".into(),
         ))
+    }
+
+    /// Phase 10.6: collect every vector path a page emits without
+    /// rasterising. Used by the viewer's auto-snap measurement tool.
+    pub fn collect_geometry(
+        &self,
+        doc: &PdfDocument,
+        page: &Page,
+        dpi: f64,
+    ) -> crate::PdfResult<PageGeometry> {
+        collect_page_geometry(doc, page, dpi)
     }
 
     pub fn render_to_image(
