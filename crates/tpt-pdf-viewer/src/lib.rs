@@ -30,6 +30,8 @@ pub mod render_pipeline;
 pub mod search;
 pub mod shell;
 
+pub mod mcp;
+
 pub use annotations::{
     annotations, annotations_on_page, form_fields, Annotation, FormFieldKind, ShapeKind,
     TextMarkupKind,

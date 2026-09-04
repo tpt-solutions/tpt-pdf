@@ -11,6 +11,10 @@ repository.workspace = true
 name = "tpt-pdf-viewer"
 path = "src/main.rs"
 
+[[bin]]
+name = "tpt-pdf-mcp"
+path = "src/bin/mcp.rs"
+
 [features]
 default = []
 # Enable Tesseract-backed OCR engine. The engine shells out to the
@@ -35,6 +39,8 @@ walkdir = "2"
 sha2 = "0.10"
 time = { version = "0.3", features = ["formatting"] }
 serde_json = "1"
+base64 = "0.22"
+image = "0.25"
 
 [dev-dependencies]
 tempfile = "3"

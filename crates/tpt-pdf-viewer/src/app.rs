@@ -28,6 +28,7 @@ use tpt_pdf_render::target::Bitmap;
 
 use crate::editing::{EditingOverlay, FormFiller, PresentationMode, TextSelection};
 use crate::measurement::{MeasurementController, MeasurementKind};
+use crate::ocr::{self, NullOcrEngine, OcrEngine, OcrError, OcrPageResult};
 use crate::render_pipeline::{JobPriority, RenderConfig, RenderPool, RenderedPage};
 
 /// Display mode for the viewer.
@@ -230,7 +231,32 @@ impl PdfViewer {
             overlay: EditingOverlay::new(),
             presentation,
             measurement: MeasurementController::new(),
+            ocr_engine: Arc::new(NullOcrEngine),
         })
+    }
+
+    /// Replace the OCR engine. Pass any `Arc<dyn OcrEngine>` — the
+    /// default is `NullOcrEngine` which returns empty results. Pair
+    /// with `TesseractOcrEngine` (behind the `ocr-tesseract` feature)
+    /// or your own implementation.
+    pub fn set_ocr_engine(&mut self, engine: Arc<dyn OcrEngine>) {
+        self.ocr_engine = engine;
+    }
+
+    /// Run OCR on `page_1_indexed` at `dpi` using the active engine.
+    /// The page is rendered to a bitmap internally; you don't need
+    /// to call `render_to_bitmap` yourself.
+    pub fn ocr_page(
+        &self,
+        page_1_indexed: usize,
+        dpi: f64,
+    ) -> Result<OcrPageResult, OcrError> {
+        if page_1_indexed == 0 || page_1_indexed > self.page_count() {
+            return Err(OcrError::Other(format!(
+                "page {page_1_indexed} out of range"
+            )));
+        }
+        ocr::ocr_page(&self.document, page_1_indexed, dpi, self.ocr_engine.as_ref())
     }
 
     /// Total number of pages in the loaded document.

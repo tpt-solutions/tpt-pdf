@@ -314,9 +314,10 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].text, "hello world");
         assert_eq!(lines[1].text, "goodbye");
-        // First line should span the union of both words.
+        // First line should span the union of both words (left=10,
+        // right = 45 + 40 = 85).
         assert!((lines[0].bbox[0] - 10.0 * 612.0 / 200.0).abs() < 1e-6);
-        assert!((lines[0].bbox[2] - (10.0 + 30.0 + 40.0) * 612.0 / 200.0).abs() < 1e-6);
+        assert!((lines[0].bbox[2] - 85.0 * 612.0 / 200.0).abs() < 1e-6);
     }
 
     #[test]
