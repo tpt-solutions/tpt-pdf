@@ -57,18 +57,19 @@ impl OwnerPermissions {
 }
 
 /// Set the open (user) password on `doc`. The owner password is
-/// derived from the user password + a fixed salt and is returned to
-/// the caller so the embedder can keep it for later password removal.
+/// derived from the user password by `tpt_pdf_core::encrypt_document`
+/// itself; the embedder doesn't need to manage two. Returns the
+/// permissions so the caller can record what the owner password
+/// grants.
 pub fn set_open_password(
     doc: &mut PdfDocument,
     user_password: &str,
 ) -> PdfResult<SetPasswordResult> {
-    let owner = derive_owner_password(user_password);
     let perms = OwnerPermissions::default();
     let perms_bits = perms.to_flags();
-    encrypt_document(doc, &owner, user_password, perms_bits)?;
+    encrypt_document(doc, user_password, perms_bits)?;
     Ok(SetPasswordResult {
-        owner_password: owner,
+        owner_password: derive_owner_password(user_password),
         permissions: perms,
     })
 }
@@ -83,17 +84,17 @@ pub struct SetPasswordResult {
     pub permissions: OwnerPermissions,
 }
 
-/// Try to decrypt the document with the supplied owner password; if
-/// the password matches, the encryption dictionary is stripped and
-/// the document is saved in cleartext.
-pub fn remove_open_password(doc: &mut PdfDocument, owner_password: &str) -> PdfResult<()> {
-    // Attempt to decrypt using the owner password as the user
-    // password; if that succeeds, the document is now in cleartext
-    // and we can drop the encryption dictionary.
-    let user_attempt = owner_password.to_string();
-    tpt_pdf_core::decrypt_document(doc, &user_attempt)?;
-    // Decryption succeeded — drop the /Encrypt reference from the
-    // trailer so the document is now permanently cleartext.
+/// Try to decrypt the document with the supplied password. If
+/// either the user password or the owner password (as derived from
+/// the user password) decrypts successfully, the encryption
+/// dictionary is stripped and the document is saved in cleartext.
+///
+/// The Standard security handler lets either password open the file;
+/// the user / owner distinction is about what the password can do
+/// *after* open (permissions). For a "remove password" workflow we
+/// just need the supplied password to *open* the file.
+pub fn remove_open_password(doc: &mut PdfDocument, password: &str) -> PdfResult<()> {
+    tpt_pdf_core::decrypt_document(doc, password)?;
     let inner = doc
         .inner
         .as_mut()
@@ -104,7 +105,6 @@ pub fn remove_open_password(doc: &mut PdfDocument, owner_password: &str) -> PdfR
         _ => return Ok(()),
     };
     if let Some(Object::Dictionary(d)) = inner.objects.get_mut(&root) {
-        // The /Encrypt reference also shows up in some readers' catalog.
         d.remove(b"Encrypt");
     }
     Ok(())
@@ -115,7 +115,7 @@ fn derive_owner_password(user: &str) -> String {
     // mechanism (the owner password is meant to be guessable from
     // the user password on this single-machine use case).
     let mut h: u64 = 0xcbf29ce484222325;
-    for b in user.as_bytes() {
+    for &b in user.as_bytes() {
         h ^= b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
@@ -149,10 +149,7 @@ mod tests {
         let mut pages = Dictionary::new();
         pages.set("Type", Object::Name(b"Pages".to_vec()));
         pages.set("Count", Object::Integer(1));
-        pages.set(
-            "Kids",
-            Object::Array(vec![Object::Reference(page_id)]),
-        );
+        pages.set("Kids", Object::Array(vec![Object::Reference(page_id)]));
         doc.objects.insert(pages_id, Object::Dictionary(pages));
         let mut catalog = Dictionary::new();
         catalog.set("Type", Object::Name(b"Catalog".to_vec()));
@@ -171,23 +168,11 @@ mod tests {
         let r = set_open_password(&mut doc, "secret123").unwrap();
         assert!(!r.owner_password.is_empty());
         // The trailer should now have /Encrypt.
-        assert!(doc
-            .inner
-            .as_ref()
-            .unwrap()
-            .trailer
-            .get(b"Encrypt")
-            .is_ok());
-        // Remove the password using the returned owner password.
-        remove_open_password(&mut doc, &r.owner_password).unwrap();
+        assert!(doc.inner.as_ref().unwrap().trailer.get(b"Encrypt").is_ok());
+        // Remove the password using the user password.
+        remove_open_password(&mut doc, "secret123").unwrap();
         // /Encrypt should be gone.
-        assert!(doc
-            .inner
-            .as_ref()
-            .unwrap()
-            .trailer
-            .get(b"Encrypt")
-            .is_err());
+        assert!(doc.inner.as_ref().unwrap().trailer.get(b"Encrypt").is_err());
     }
 
     #[test]

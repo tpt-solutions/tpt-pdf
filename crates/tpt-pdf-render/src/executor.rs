@@ -237,6 +237,11 @@ pub struct OperatorExecutor {
     pub state_stack: Vec<GraphicsState>,
     pub context: RenderingContext,
     fonts: HashMap<String, Option<Rc<Font>>>,
+    /// Phase 5: CMap + CFF resolver for Type 0 / CIDFont composite fonts.
+    /// Populated lazily by `resolve_type0` when the active font is a Type 0
+    /// whose descendant is a CFF-based CIDFont. Falls back to the TrueType
+    /// path otherwise.
+    type0: HashMap<String, Option<Rc<crate::cidfont::Type0Resolver>>>,
     /// Global hinting / subpixel defaults applied to every glyph unless a font
     /// cache entry has its own override. The font renderer re-parses the font
     /// data per glyph, so these settings are applied at construction.
@@ -253,6 +258,7 @@ impl OperatorExecutor {
             state_stack: Vec::new(),
             context: RenderingContext::default(),
             fonts: HashMap::new(),
+            type0: HashMap::new(),
             hinting: HintingMode::None,
             subpixel: SubpixelMode::None,
         }
@@ -636,6 +642,82 @@ impl OperatorExecutor {
         font
     }
 
+    /// Phase 5: build / fetch a CMap + CFF resolver for a Type 0 composite
+    /// font. Returns `None` if the active font is a simple TrueType / Type 1
+    /// font, in which case the caller falls back to `resolve_font` /
+    /// `show_text`'s default path.
+    fn resolve_type0(
+        &mut self,
+        resources: &RenderResources,
+    ) -> Option<Rc<crate::cidfont::Type0Resolver>> {
+        let name = self.state.font_name.clone().unwrap_or_default();
+        if let Some(cached) = self.type0.get(&name) {
+            return cached.clone();
+        }
+        let resources_dict = resources.dict?;
+        let font_dict = resolve_lopdf_dict(resources.doc, resources_dict.get(b"Font").ok()?)?
+            .get(name.as_bytes())
+            .ok()?;
+        let top_dict = resolve_lopdf_dict(resources.doc, font_dict)?;
+        let subtype = top_dict
+            .get(b"Subtype")
+            .ok()
+            .and_then(|o| o.as_name().ok())
+            .map(|n| n.to_vec());
+        if subtype.as_deref() != Some(b"Type0") {
+            self.type0.insert(name, None);
+            return None;
+        }
+        let descendants = top_dict.get(b"DescendantFonts").ok()?;
+        let arr = resolve_lopdf_object(resources.doc, descendants).as_array().ok()?;
+        let first = arr.first()?;
+        let desc = resolve_lopdf_dict(resources.doc, first)?;
+        let desc_subtype = desc
+            .get(b"Subtype")
+            .ok()
+            .and_then(|o| o.as_name().ok())
+            .map(|n| n.to_vec());
+        if desc_subtype.as_deref() != Some(b"CIDFontType0") {
+            // CIDFontType2 (TrueType) has no CFF charstrings to drive through
+            // the resolver; leave the cache as None so the TrueType fallback
+            // path takes over.
+            self.type0.insert(name, None);
+            return None;
+        }
+        let cmap_bytes: Vec<u8> = match top_dict.get(b"Encoding").ok()? {
+            o if o.as_name().is_ok() => Vec::new(),
+            o => match resolve_lopdf_object(resources.doc, o) {
+                lopdf::Object::Stream(s) => s.decompressed_content().unwrap_or_default(),
+                _ => Vec::new(),
+            },
+        };
+        let fd = desc.get(b"FontDescriptor").ok()?;
+        let fd_dict = resolve_lopdf_dict(resources.doc, fd)?;
+        let file_obj = fd_dict.get(b"FontFile3").ok()?;
+        let cff_bytes = match resolve_lopdf_object(resources.doc, file_obj) {
+            lopdf::Object::Stream(s) => s
+                .decompressed_content()
+                .unwrap_or_else(|_| s.content.clone()),
+            _ => return None,
+        };
+        let gid_map: Vec<u8> = match desc.get(b"CIDToGIDMap").ok() {
+            Some(o) if o.as_name().is_ok() => Vec::new(),
+            Some(o) => match resolve_lopdf_object(resources.doc, o) {
+                lopdf::Object::Stream(s) => s.decompressed_content().unwrap_or_default(),
+                _ => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        let resolver = crate::cidfont::Type0Resolver::new(&cmap_bytes, cff_bytes, &gid_map)
+            .map(Rc::new);
+        if resolver.is_none() {
+            self.type0.insert(name, None);
+        } else {
+            self.type0.insert(name, resolver.clone());
+        }
+        resolver
+    }
+
     fn show_text(
         &mut self,
         bytes: &[u8],
@@ -644,6 +726,12 @@ impl OperatorExecutor {
     ) -> crate::PdfResult<()> {
         if self.state.font_size == 0.0 {
             return Ok(());
+        }
+        // Phase 5: composite Type 0 / CIDFontType0 (CFF) fonts go through
+        // the CMap + CFF charstring resolver. Otherwise fall through to
+        // the simple TrueType / Type 1 path.
+        if let Some(resolver) = self.resolve_type0(resources) {
+            return self.show_text_type0(bytes, &resolver, target);
         }
         let font = self.resolve_font(resources);
         let renderer = font.as_ref().map(|f| {
@@ -655,7 +743,7 @@ impl OperatorExecutor {
         let th = self.state.horizontal_scaling / 100.0;
 
         // Text bytes are decoded as Latin-1/UTF-8 best-effort; simple (single-byte)
-        // fonts are assumed. CID/Type0 composite fonts are Phase 5 scope.
+        // fonts are assumed. CID/Type0 composite fonts take the path above.
         let text = String::from_utf8(bytes.to_vec())
             .unwrap_or_else(|_| bytes.iter().map(|&b| b as char).collect());
 
@@ -707,6 +795,103 @@ impl OperatorExecutor {
                 (advance_em * self.state.font_size + self.state.character_spacing + word_spacing)
                     * th;
             let m = Matrix::translation(tx, 0.0).then(&self.context.text_matrix);
+            self.context.text_matrix = m;
+        }
+        Ok(())
+    }
+
+    /// Phase 5: render `Tj` text through a Type 0 / CIDFont resolver. Each
+    /// pair of input bytes is treated as one code (the Identity-H default);
+    /// odd trailing bytes are dropped on the floor (the spec's missing-char
+    /// behaviour). CFF charstring outlines are obtained via the resolver and
+    /// rasterised by `FontRenderer::render_outline`.
+    fn show_text_type0(
+        &mut self,
+        bytes: &[u8],
+        resolver: &crate::cidfont::Type0Resolver,
+        target: &mut impl RenderTarget,
+    ) -> crate::PdfResult<()> {
+        let visible = self.state.text_rendering_mode != TextRenderingMode::Invisible;
+        let th = self.state.horizontal_scaling / 100.0;
+        let upm: f64 = 1000.0; // CFF charstring programs use 1000 upem by convention
+        let color = match self.state.text_rendering_mode {
+            TextRenderingMode::Stroke => self.state.stroke_color,
+            _ => self.state.fill_color,
+        };
+        for pair in bytes.chunks_exact(2) {
+            let text_params = Matrix {
+                a: self.state.font_size * th,
+                b: 0.0,
+                c: 0.0,
+                d: self.state.font_size,
+                e: 0.0,
+                f: self.state.text_rise,
+            };
+            let trm = text_params
+                .then(&self.context.text_matrix)
+                .then(&self.state.ctm);
+            let glyph_scale = Matrix::scale(1.0 / upm, 1.0 / upm);
+            let glyph_to_device = glyph_scale.then(&trm);
+            if visible {
+                if let Some(outline) = resolver.render_code(pair, &glyph_to_device) {
+                    // Build a glyph bitmap by running the same fill path the
+                    // CFF charstring path uses elsewhere.
+                    let mut pb = tiny_skia::PathBuilder::new();
+                    for seg in outline.segments {
+                        use crate::cff::OutlineSegment;
+                        match seg {
+                            OutlineSegment::MoveTo(x, y) => pb.move_to(x, y),
+                            OutlineSegment::LineTo(x, y) => pb.line_to(x, y),
+                            OutlineSegment::CubicTo(x1, y1, x2, y2, x3, y3) => {
+                                pb.cubic_to(x1, y1, x2, y2, x3, y3)
+                            }
+                            OutlineSegment::Close => pb.close(),
+                        }
+                    }
+                    if let Some(path) = pb.finish() {
+                        let bounds = path.bounds();
+                        let pad = 1.0f32;
+                        let left = (bounds.left() - pad).floor();
+                        let top = (bounds.top() - pad).floor();
+                        let width =
+                            ((bounds.right() + pad).ceil() - left).max(1.0) as u32;
+                        let height =
+                            ((bounds.bottom() + pad).ceil() - top).max(1.0) as u32;
+                        if let (Some(shifted), Some(mut pixmap)) = (
+                            path.transform(tiny_skia::Transform::from_translate(
+                                -left, -top,
+                            )),
+                            tiny_skia::Pixmap::new(width, height),
+                        ) {
+                            let mut paint = tiny_skia::Paint::default();
+                            paint.set_color(tiny_skia::Color::WHITE);
+                            paint.anti_alias = true;
+                            pixmap.fill_path(
+                                &shifted,
+                                &paint,
+                                tiny_skia::FillRule::Winding,
+                                tiny_skia::Transform::identity(),
+                                None,
+                            );
+                            let bitmap = crate::font::GlyphBitmap {
+                                width,
+                                height,
+                                channels: 1,
+                                data: pixmap.pixels().iter().map(|p| p.alpha()).collect(),
+                                left: left as f64,
+                                top: top as f64,
+                            };
+                            target.draw_glyph_bitmap(&bitmap, color, self.fill_paint_options());
+                        }
+                    }
+                }
+            }
+            // Advance the text matrix by 1 em (no per-glyph advance data from
+            // the CFF charstring interpreter in this phase). This is good
+            // enough for fixed-width CJK; proportional CIDFonts would need
+            // a CFF hmtx-style read, which is a future addition.
+            let m = Matrix::translation(self.state.font_size, 0.0)
+                .then(&self.context.text_matrix);
             self.context.text_matrix = m;
         }
         Ok(())

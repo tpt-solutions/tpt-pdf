@@ -87,10 +87,7 @@ impl ComplianceReport {
 
 /// Run the combined report. `pdfa` is `Some` to validate against a
 /// specific conformance level; `None` skips PDF/A.
-pub fn run_compliance_report(
-    doc: &PdfDocument,
-    pdfa: Option<PdfAConformance>,
-) -> ComplianceReport {
+pub fn run_compliance_report(doc: &PdfDocument, pdfa: Option<PdfAConformance>) -> ComplianceReport {
     let mut report = ComplianceReport::default();
     if let Some(conformance) = pdfa {
         let r = PdfAValidator::new().validate(doc, conformance);
@@ -145,13 +142,18 @@ mod tests {
         let mut pages = lopdf::Dictionary::new();
         pages.set("Type", lopdf::Object::Name(b"Pages".to_vec()));
         pages.set("Count", lopdf::Object::Integer(1));
-        pages.set("Kids", lopdf::Object::Array(vec![lopdf::Object::Reference(page_id)]));
-        doc.objects.insert(pages_id, lopdf::Object::Dictionary(pages));
+        pages.set(
+            "Kids",
+            lopdf::Object::Array(vec![lopdf::Object::Reference(page_id)]),
+        );
+        doc.objects
+            .insert(pages_id, lopdf::Object::Dictionary(pages));
         let mut catalog = lopdf::Dictionary::new();
         catalog.set("Type", lopdf::Object::Name(b"Catalog".to_vec()));
         catalog.set("Pages", lopdf::Object::Reference(pages_id));
         let catalog_id = doc.add_object(lopdf::Object::Dictionary(catalog));
-        doc.trailer.set("Root", lopdf::Object::Reference(catalog_id));
+        doc.trailer
+            .set("Root", lopdf::Object::Reference(catalog_id));
         let mut buf = Vec::new();
         doc.save_to(&mut buf).unwrap();
         buf

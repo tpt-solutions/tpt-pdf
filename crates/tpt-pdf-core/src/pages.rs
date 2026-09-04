@@ -276,10 +276,7 @@ pub fn extract_page(doc: &PdfDocument, index: usize) -> PdfResult<PdfDocument> {
     let mut pages_dict = lopdf::Dictionary::new();
     pages_dict.set("Type", Object::Name(b"Pages".to_vec()));
     pages_dict.set("Count", Object::Integer(1));
-    pages_dict.set(
-        "Kids",
-        Object::Array(vec![Object::Reference(id)]),
-    );
+    pages_dict.set("Kids", Object::Array(vec![Object::Reference(id)]));
     new_doc
         .objects
         .insert(new_pages_id, Object::Dictionary(pages_dict));
@@ -292,11 +289,7 @@ pub fn extract_page(doc: &PdfDocument, index: usize) -> PdfResult<PdfDocument> {
         .objects
         .insert(catalog_id, Object::Dictionary(catalog_dict));
     new_doc.trailer.set("Root", Object::Reference(catalog_id));
-    let max_obj_id = new_objects
-        .keys()
-        .map(|k| k.0)
-        .max()
-        .unwrap_or(0);
+    let max_obj_id = new_objects.keys().map(|k| k.0).max().unwrap_or(0);
     new_doc.max_id = max_obj_id.max(new_pages_id.0).max(catalog_id.0);
 
     PdfDocument::from_lopdf(new_doc)
@@ -329,10 +322,7 @@ pub fn insert_blank_page(doc: &mut PdfDocument, size: PageSize) -> PdfResult<usi
         b"".to_vec(),
     )));
     page.set("Contents", Object::Reference(empty_content_id));
-    page.set(
-        "Resources",
-        Object::Dictionary(lopdf::Dictionary::new()),
-    );
+    page.set("Resources", Object::Dictionary(lopdf::Dictionary::new()));
     inner.objects.insert(new_page_id, Object::Dictionary(page));
 
     // Append to /Kids and bump /Count.
@@ -346,17 +336,16 @@ pub fn insert_blank_page(doc: &mut PdfDocument, size: PageSize) -> PdfResult<usi
         new_kids.push(Object::Reference(new_page_id));
         new_pages.set(b"Kids", Object::Array(new_kids));
     } else {
-        new_pages.set(
-            "Kids",
-            Object::Array(vec![Object::Reference(new_page_id)]),
-        );
+        new_pages.set("Kids", Object::Array(vec![Object::Reference(new_page_id)]));
     }
     if let Ok(Object::Integer(c)) = pages_dict.get(b"Count") {
         new_pages.set(b"Count", Object::Integer(c + 1));
     } else {
         new_pages.set(b"Count", Object::Integer(1));
     }
-    inner.objects.insert(pages_id, Object::Dictionary(new_pages));
+    inner
+        .objects
+        .insert(pages_id, Object::Dictionary(new_pages));
 
     let total = match inner.get_object(pages_id) {
         Ok(Object::Dictionary(d)) => match d.get(b"Count") {
@@ -539,7 +528,9 @@ fn remap_refs(obj: &Object, id_map: &BTreeMap<(u32, u16), (u32, u16)>) -> Object
             Some(new) => Object::Reference(*new),
             None => Object::Reference(*r),
         },
-        Object::Array(items) => Object::Array(items.iter().map(|i| remap_refs(i, id_map)).collect()),
+        Object::Array(items) => {
+            Object::Array(items.iter().map(|i| remap_refs(i, id_map)).collect())
+        }
         Object::Dictionary(d) => {
             let mut new = lopdf::Dictionary::new();
             for (k, v) in d.iter() {
@@ -572,17 +563,23 @@ mod tests {
             let content_id = doc.new_object_id();
             doc.objects.insert(
                 content_id,
-                Object::Stream(lopdf::Stream::new(lopdf::Dictionary::new(), b"BT ET".to_vec())),
+                Object::Stream(lopdf::Stream::new(
+                    lopdf::Dictionary::new(),
+                    b"BT ET".to_vec(),
+                )),
             );
             let mut p = lopdf::Dictionary::new();
             p.set("Type", Object::Name(b"Page".to_vec()));
             p.set("Parent", Object::Reference(pages_id));
-            p.set("MediaBox", Object::Array(vec![
-                Object::Integer(0),
-                Object::Integer(0),
-                Object::Integer(612),
-                Object::Integer(792),
-            ]));
+            p.set(
+                "MediaBox",
+                Object::Array(vec![
+                    Object::Integer(0),
+                    Object::Integer(0),
+                    Object::Integer(612),
+                    Object::Integer(792),
+                ]),
+            );
             p.set("Contents", Object::Reference(content_id));
             doc.objects.insert(page_id, Object::Dictionary(p));
             kids.push(Object::Reference(page_id));
@@ -636,16 +633,44 @@ mod tests {
         let inner = round.inner.as_ref().unwrap();
         let pages_root = inner.trailer.get(b"Root").unwrap();
         let catalog = inner
-            .get_object(if let Object::Reference(r) = pages_root { *r } else { unreachable!() })
+            .get_object(if let Object::Reference(r) = pages_root {
+                *r
+            } else {
+                unreachable!()
+            })
             .unwrap();
-        let cat_dict = if let Object::Dictionary(d) = catalog { d } else { unreachable!() };
-        let pages_id = if let Object::Reference(r) = cat_dict.get(b"Pages").unwrap() { *r } else { unreachable!() };
+        let cat_dict = if let Object::Dictionary(d) = catalog {
+            d
+        } else {
+            unreachable!()
+        };
+        let pages_id = if let Object::Reference(r) = cat_dict.get(b"Pages").unwrap() {
+            *r
+        } else {
+            unreachable!()
+        };
         let pages = inner.get_object(pages_id).unwrap();
-        let pages_dict = if let Object::Dictionary(d) = pages { d } else { unreachable!() };
+        let pages_dict = if let Object::Dictionary(d) = pages {
+            d
+        } else {
+            unreachable!()
+        };
         let kids = pages_dict.get(b"Kids").unwrap();
-        let kid_id = if let Object::Array(a) = kids { if let Object::Reference(r) = &a[0] { *r } else { unreachable!() } } else { unreachable!() };
+        let kid_id = if let Object::Array(a) = kids {
+            if let Object::Reference(r) = &a[0] {
+                *r
+            } else {
+                unreachable!()
+            }
+        } else {
+            unreachable!()
+        };
         let page = inner.get_object(kid_id).unwrap();
-        let page_dict = if let Object::Dictionary(d) = page { d } else { unreachable!() };
+        let page_dict = if let Object::Dictionary(d) = page {
+            d
+        } else {
+            unreachable!()
+        };
         let rotate = page_dict.get(b"Rotate").unwrap();
         assert!(matches!(rotate, Object::Integer(90)));
     }

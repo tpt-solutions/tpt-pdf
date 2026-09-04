@@ -183,6 +183,80 @@ A future phase will layer **vector-snapped** measurement + area /
 perimeter tools on top of geometry that `tpt-pdf-render` exposes;
 this manual version works on raw PDF user-space points.
 
+## Phase 10.6 — Eyedropper, OCG layers, redaction, batch, in-viewer signing
+
+A handful of viewer-grade features share the same "framework-agnostic
+controller" pattern. Each lives in its own module under
+`crates/tpt-pdf-viewer/src/`:
+
+- **`eyedropper`** — `sample_bitmap`, `sample_bitmap_3x3`,
+  `ColorSample { pixel, x, y, page_1_indexed }`. Reads the rendered
+  RGBA8 buffer at a device-pixel point, returns `#rrggbb` /
+  `#rrggbbaa` plus float RGB/RGBA and a naive CMYK preview.
+  `pdf_point_to_device` converts a PDF-point click to device pixels
+  at the current DPI / zoom.
+- **`tpt_pdf_core::ocg`** — `LayerState`, `extract`, `apply`. Reads
+  the catalog's `/OCProperties /OCGs` (with name + visibility from
+  `/OFF`); `apply` mutates the document to record the new
+  visibility. Empty `LayerState` for documents without OCGs.
+- **`tpt_pdf_core::redact`** — `PageRedactions`, `CoverageReport`,
+  `commit`. Overdraws opaque black in the page's content stream
+  (z-on-top), emits a real `/Redact` annotation per rect, and
+  refuses to commit if any rect extends outside the page's
+  `/MediaBox`. The overdraw is the visual flatten; the `/Redact`
+  annotation is the semantic marker a downstream consumer respects.
+- **`extras::run_batch`** — `BatchOp` (Recompress / Strip / Optimize
+  / EnsureXmp / BatesNumbering) applied to every `.pdf` in a folder;
+  non-PDFs are silently skipped. Outputs land in `<input>.out.pdf`.
+- **`extras::self_sign_in_viewer`** — wraps
+  `tpt_pdf_generation::DigitalSigner::self_signed` and
+  `sign_with_byte_range`; returns the signed bytes.
+- **`extras::make_sign_request`** — produces a JSON sidecar with
+  the document SHA-256, page + rect for the signature widget, and
+  the intended signer's email; pair with the recipient's signer to
+  complete the round trip.
+- **`compliance_report`** — `run_compliance_report` returns a
+  `ComplianceReport` covering PDF/A + PDF/UA. Wraps the validators
+  in `tpt-pdf-generation`; never mutates the document.
+
+## Phase 10.7 — Undo/redo, autosave, flatten, compare, reflow, library
+
+A second cluster of viewer features rounds out the "modern
+viewer" surface:
+
+- **`extras::UndoStack`** + **`extras::Autosave`** — bounded
+  past/future history keyed by labels, plus a small ring of
+  autosave snapshots the embedder feeds from its own write step.
+- **`extras::flatten_overlay`** — bake the editing overlay's
+  highlights, underlines, ink, and shapes into a new content
+  stream appended to each page. FreeText / Typewriter / Stamp /
+  Signature are skipped (they need a real font / image stack).
+- **`extras::compare_documents`** + **`DocumentDiff`** — per-page
+  text diff, with `TextChanged` / `PageOnlyIn{A,B}` /
+  `PageCount` entries. A `revision_overlay` helper does the CAD
+  redline version (rasterise "new" + overlay on "old" at 30%
+  alpha).
+- **`extras::build_reflow_view`** — single-column reading view:
+  every page's text blocks, in order, with origin page + font
+  size + heading flag.
+- **`extras::DocumentLibrary`** — favorites, tags, full-text
+  search over title + path, touch-tracking. The data model layer
+  for a "document library" sidebar.
+- **`extras::extract_to_csv`** — regex / labeled-value rules over
+  the extracted text, written to CSV with one column per rule.
+- **`password`** — `set_open_password` (Standard handler with
+  permissive defaults) and `remove_open_password` (strip the
+  /Encrypt dict after a successful decrypt). Permission flags
+  are intentionally not exposed — see the doc-comment in
+  `password.rs` for why.
+- **`persist::persist_overlay`** + **`persist_overlay_to_bytes`**
+  — write each `OverlayAnnotation` to a real `/Annot` entry on
+  the page's `/Annots` array; round-trips through
+  `PdfDocument::load` and the read-only `annotations_on_page`
+  extractor.
+- **`extras::identify_fonts`** — embedded `BaseFont` name plus a
+  best-effort Standard 14 hint for the most common aliases.
+
 ## UI test approach
 
 **Decision:** the `tpt-pdf-viewer` library is framework-agnostic and is

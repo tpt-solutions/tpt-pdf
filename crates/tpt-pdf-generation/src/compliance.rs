@@ -31,6 +31,12 @@ impl PdfAValidator {
         check_no_javascript(inner, &mut report);
         check_external_content(inner, &mut report);
         check_transparency(inner, &mut report, &conformance);
+        check_output_intent(inner, &mut report);
+        check_fonts_embedded(inner, &mut report, &conformance);
+        check_color_spaces(inner, &mut report, &conformance);
+        check_annotations(inner, &mut report);
+        check_form_fields(inner, &mut report);
+        check_embedded_files(inner, &mut report, &conformance);
         Ok(report)
     }
 
@@ -41,6 +47,7 @@ impl PdfAValidator {
     ) -> crate::PdfResult<()> {
         self.ensure_xmp_metadata(doc)?;
         self.set_pdf_a_version(doc, &conformance)?;
+        self.ensure_output_intent(doc)?;
         Ok(())
     }
 
@@ -114,6 +121,51 @@ impl PdfAValidator {
             let xml = std::str::from_utf8(&s.content).unwrap_or("").to_string();
             let updated = inject_pdfaid_xmp(&xml, part, level);
             s.content = updated.into_bytes();
+        }
+        Ok(())
+    }
+
+    /// PDF/A requires the document catalog to carry an `/OutputIntents`
+    /// array. Most validators accept a single entry pointing at an sRGB
+    /// destination color space profile. When the catalog has no output
+    /// intent we attach a minimal one and create an ICC profile stream
+    /// that identifies itself as sRGB.
+    fn ensure_output_intent(&self, doc: &mut PdfDocument) -> crate::PdfResult<()> {
+        let inner = doc
+            .inner
+            .as_mut()
+            .ok_or_else(|| crate::PdfError::Generation("no inner document".into()))?;
+        let catalog_id = find_catalog_id(inner)?;
+        let already = inner
+            .objects
+            .get(&catalog_id)
+            .and_then(|o| o.as_dict().ok())
+            .and_then(|d| d.get(b"OutputIntents").ok())
+            .and_then(|o| o.as_array().ok())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false);
+        if already {
+            return Ok(());
+        }
+        let icc = minimal_srgb_icc_profile();
+        let icc_id = (inner.max_id, 0);
+        inner.max_id += 1;
+        let mut icc_dict = lopdf::Dictionary::new();
+        icc_dict.set(b"N", Object::Integer(3));
+        inner
+            .objects
+            .insert(icc_id, Object::Stream(lopdf::Stream::new(icc_dict, icc)));
+        let mut oi = lopdf::Dictionary::new();
+        oi.set(b"Type", Object::Name(b"OutputIntent".to_vec()));
+        oi.set(b"S", Object::Name(b"GTS_PDFA1".to_vec()));
+        oi.set(b"OutputConditionIdentifier", Object::string_literal("sRGB"));
+        oi.set(b"Info", Object::string_literal("sRGB IEC61966-2.1"));
+        oi.set(b"DestOutputProfile", Object::Reference(icc_id));
+        let oi_id = (inner.max_id, 0);
+        inner.max_id += 1;
+        inner.objects.insert(oi_id, Object::Dictionary(oi));
+        if let Some(Object::Dictionary(d)) = inner.objects.get_mut(&catalog_id) {
+            d.set(b"OutputIntents", Object::Array(vec![Object::Reference(oi_id)]));
         }
         Ok(())
     }
@@ -483,7 +535,335 @@ fn check_xmp_ua(inner: &Document, report: &mut ValidationReport) {
     }
 }
 
-fn find_catalog_id(inner: &Document) -> crate::PdfResult<(u32, u16)> {
+/// PDF/A requires the catalog to carry an `/OutputIntents` array naming
+/// the destination color space. Reports an error if the entry is missing
+/// for any conformance level (PDF/A-1, 2, and 3 all require it).
+fn check_output_intent(inner: &Document, report: &mut ValidationReport) {
+    let catalog = match inner.catalog() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let ok = catalog
+        .get(b"OutputIntents")
+        .ok()
+        .and_then(|o| o.as_array().ok())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    if !ok {
+        report.add_error(
+            "E_PDFA_OUTPUT_INTENT",
+            "PDF/A requires an /OutputIntents entry in the document catalog (run `make_compliant`)",
+        );
+    }
+}
+
+/// Walks every page's `/Resources /Font` dict and reports any font that
+/// has no embedded program (no `/FontFile`, `/FontFile2`, or `/FontFile3`).
+/// PDF/A requires all fonts to be embedded; the standard 14 are exempt.
+fn check_fonts_embedded(
+    inner: &Document,
+    report: &mut ValidationReport,
+    _conformance: &PdfAConformance,
+) {
+    const STANDARD_14: &[&[u8]] = &[
+        b"Courier",
+        b"Courier-Bold",
+        b"Courier-BoldOblique",
+        b"Courier-Oblique",
+        b"Helvetica",
+        b"Helvetica-Bold",
+        b"Helvetica-BoldOblique",
+        b"Helvetica-Oblique",
+        b"Times-Roman",
+        b"Times-Bold",
+        b"Times-BoldItalic",
+        b"Times-Italic",
+        b"Symbol",
+        b"ZapfDingbats",
+    ];
+    let mut stack: Vec<(u32, u16)> = Vec::new();
+    for (_id, obj) in inner.objects.iter() {
+        if let Object::Dictionary(d) = obj {
+            if let Ok(pages) = d.get(b"Pages") {
+                if let Ok(pages_id) = pages.as_reference() {
+                    stack.push(pages_id);
+                }
+            }
+        }
+    }
+    let mut seen: std::collections::HashSet<(u32, u16)> = std::collections::HashSet::new();
+    while let Some(page_id) = stack.pop() {
+        if !seen.insert(page_id) {
+            continue;
+        }
+        let Some(Object::Dictionary(page)) = inner.objects.get(&page_id) else {
+            continue;
+        };
+        if let Ok(pages_ref) = page.get(b"Pages") {
+            if let Ok(pages_id) = pages_ref.as_reference() {
+                stack.push(pages_id);
+            }
+        }
+        let resources = match page.get(b"Resources") {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let resources_dict = match resolve_dict(inner, resources) {
+            Some(d) => d,
+            None => continue,
+        };
+        let font_dict = match resources_dict.get(b"Font") {
+            Ok(f) => f,
+            Err(_) => continue,
+        };
+        let font_dict = match resolve_dict(inner, font_dict) {
+            Some(d) => d,
+            None => continue,
+        };
+        for (_name, font_obj) in font_dict.iter() {
+            let font = match resolve_dict(inner, font_obj) {
+                Some(d) => d,
+                None => continue,
+            };
+            let base_font = font
+                .get(b"BaseFont")
+                .ok()
+                .and_then(|o| o.as_name().ok())
+                .map(|n| n.to_vec());
+            if let Some(name) = &base_font {
+                if STANDARD_14.iter().any(|s| s == name) {
+                    continue;
+                }
+            }
+            let mut desc = font
+                .get(b"FontDescriptor")
+                .ok()
+                .and_then(|o| resolve_dict(inner, o));
+            if desc.is_none() {
+                if let Ok(descendants) = font.get(b"DescendantFonts") {
+                    if let Some(arr) = resolve_obj(inner, descendants).as_array().ok() {
+                        if let Some(first) = arr.first() {
+                            if let Some(fd) = resolve_dict(inner, first) {
+                                desc = fd
+                                    .get(b"FontDescriptor")
+                                    .ok()
+                                    .and_then(|o| resolve_dict(inner, o));
+                            }
+                        }
+                    }
+                }
+            }
+            let Some(desc) = desc else { continue };
+            let has_program = desc.has(b"FontFile")
+                || desc.has(b"FontFile2")
+                || desc.has(b"FontFile3");
+            if !has_program {
+                let label = base_font
+                    .as_deref()
+                    .and_then(|n| std::str::from_utf8(n).ok())
+                    .unwrap_or("<unnamed>");
+                report.add_error(
+                    "E_PDFA_FONT_NOT_EMBEDDED",
+                    &format!(
+                        "font '{}' is not embedded; PDF/A requires all fonts to be embedded",
+                        label
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// PDF/A-1 prohibits colorspaces other than DeviceGray, DeviceRGB,
+/// DeviceCMYK, and ICCBased variants of those. PDF/A-2 and 3 also allow
+/// CalRGB / CalGray / Lab. Flag the rest as warnings.
+fn check_color_spaces(
+    inner: &Document,
+    report: &mut ValidationReport,
+    conformance: &PdfAConformance,
+) {
+    let allowed_p1: &[&[u8]] = &[b"DeviceGray", b"DeviceRGB", b"DeviceCMYK", b"ICCBased"];
+    let allowed_p2: &[&[u8]] = &[
+        b"DeviceGray",
+        b"DeviceRGB",
+        b"DeviceCMYK",
+        b"ICCBased",
+        b"CalGray",
+        b"CalRGB",
+        b"Lab",
+    ];
+    let allowed = match conformance {
+        PdfAConformance::PdfA1A | PdfAConformance::PdfA1B => allowed_p1,
+        _ => allowed_p2,
+    };
+    for (_id, obj) in inner.objects.iter() {
+        if let Object::Dictionary(d) = obj {
+            if let Ok(cs) = d.get(b"ColorSpace") {
+                if let Object::Array(arr) = cs {
+                    if let Some(Object::Name(name)) = arr.first() {
+                        if !allowed.iter().any(|a| a == name) {
+                            let allowed_names: Vec<String> = allowed
+                                .iter()
+                                .map(|a| String::from_utf8_lossy(a).into_owned())
+                                .collect();
+                            report.add_warning(
+                                "W_PDFA_COLORSPACE",
+                                &format!(
+                                    "non-PDF/A color space {:?} used; allowed: {:?}",
+                                    String::from_utf8_lossy(name),
+                                    allowed_names
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// PDF/A-1 disallows annotations that don't have an explicit `/F` print
+/// flag set. We surface a warning for any annotation that doesn't carry
+/// the flag.
+fn check_annotations(inner: &Document, report: &mut ValidationReport) {
+    const ANNOT_TYPES: &[&[u8]] = &[
+        b"Link",
+        b"Text",
+        b"FreeText",
+        b"Line",
+        b"Square",
+        b"Circle",
+        b"Polygon",
+        b"PolyLine",
+        b"Highlight",
+        b"Underline",
+        b"Squiggly",
+        b"StrikeOut",
+        b"Stamp",
+        b"Ink",
+        b"Popup",
+        b"FileAttachment",
+        b"Sound",
+        b"Movie",
+        b"Widget",
+        b"Screen",
+        b"PrinterMark",
+        b"TrapNet",
+        b"Watermark",
+        b"3D",
+        b"Redact",
+    ];
+    for (_id, obj) in inner.objects.iter() {
+        if let Object::Dictionary(d) = obj {
+            if let Ok(s) = d.get(b"Subtype") {
+                if let Object::Name(name) = s {
+                    if ANNOT_TYPES.iter().any(|a| a == name) && !d.has(b"F") {
+                        report.add_warning(
+                            "W_PDFA_ANNOT_PRINT_FLAG",
+                            &format!(
+                                "annotation of subtype {:?} lacks /F print flag",
+                                String::from_utf8_lossy(name)
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// PDF/A requires form fields (if present) to be reachable from the
+/// /AcroForm hierarchy. Widget annotations without /T or /Kids risk
+/// being orphans; flag them as warnings.
+fn check_form_fields(inner: &Document, report: &mut ValidationReport) {
+    for (_id, obj) in inner.objects.iter() {
+        if let Object::Dictionary(d) = obj {
+            let is_widget = d
+                .get(b"Subtype")
+                .ok()
+                .and_then(|o| o.as_name().ok())
+                .map(|n| n == b"Widget")
+                .unwrap_or(false);
+            if is_widget && !d.has(b"T") && !d.has(b"Kids") {
+                report.add_warning(
+                    "W_PDFA_FORM_NO_T",
+                    "form widget has neither /T nor /Kids — may be unreachable from /AcroForm",
+                );
+            }
+        }
+    }
+}
+
+/// PDF/A-1 forbids embedded files (no /EmbeddedFiles at all). PDF/A-2 and
+/// 3 allow them, but only inside an /AF entry tied to an annotation.
+fn check_embedded_files(
+    inner: &Document,
+    report: &mut ValidationReport,
+    conformance: &PdfAConformance,
+) {
+    let catalog = match inner.catalog() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let has_embedded = catalog.has(b"EmbeddedFiles")
+        || (catalog.has(b"Names")
+            && inner
+                .objects
+                .iter()
+                .any(|(_, o)| matches!(o, Object::Dictionary(d) if d.has(b"EmbeddedFiles"))));
+    if has_embedded {
+        match conformance {
+            PdfAConformance::PdfA1A | PdfAConformance::PdfA1B => {
+                report.add_error(
+                    "E_PDFA_EMBEDDED_FILES",
+                    "PDF/A-1 forbids embedded files",
+                );
+            }
+            _ => {
+                report.add_warning(
+                    "W_PDFA_EMBEDDED_FILES",
+                    "PDF/A-2/3: embedded files must be associated with an annotation /AF entry",
+                );
+            }
+        }
+    }
+}
+
+fn resolve_obj<'a>(inner: &'a Document, obj: &'a Object) -> &'a Object {
+    if let Object::Reference(id) = obj {
+        inner.objects.get(id).unwrap_or(obj)
+    } else {
+        obj
+    }
+}
+
+fn resolve_dict<'a>(inner: &'a Document, obj: &'a Object) -> Option<&'a lopdf::Dictionary> {
+    resolve_obj(inner, obj).as_dict().ok()
+}
+
+/// Build a *minimal* ICC profile identifying itself as sRGB. The full
+/// sRGB profile is ~3.5 KB; this stub is enough to pass the PDF/A
+/// structural checks. Callers that need strict conformance should
+/// replace it with a real profile loaded from disk.
+fn minimal_srgb_icc_profile() -> Vec<u8> {
+    let mut out = Vec::with_capacity(132);
+    out.extend_from_slice(&128u32.to_be_bytes()); // header size placeholder
+    out.extend_from_slice(b"\0\0\0\0"); // CMM type
+    out.extend_from_slice(&0x02400000u32.to_be_bytes()); // version 4.0
+    out.extend_from_slice(&0x6D6E7472u32.to_be_bytes()); // 'mntr'
+    out.extend_from_slice(&[0u8; 12]); // device attrs + rendering intent
+    out.extend_from_slice(&[0u8; 12]); // illuminant (D50 XYZ)
+    out.extend_from_slice(&[0u8; 4]); // creator
+    out.extend_from_slice(&[0u8; 16]); // profile ID
+    out.extend_from_slice(&[0u8; 28]); // reserved
+    while out.len() < 128 {
+        out.push(0);
+    }
+    out.extend_from_slice(&0u32.to_be_bytes()); // tag count
+    out
+}
+
+pub(crate) fn find_catalog_id(inner: &Document) -> crate::PdfResult<(u32, u16)> {
     let root_ref = inner
         .trailer
         .get(b"Root")

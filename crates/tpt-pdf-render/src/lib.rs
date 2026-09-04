@@ -1,4 +1,5 @@
 pub mod cff;
+pub mod cidfont;
 pub mod color;
 pub mod executor;
 pub mod font;
@@ -21,6 +22,7 @@ pub use image::{Image, ImageDecoder, ImageFormat, ImageParams};
 pub use page::PageRenderer;
 pub use pipeline::{BlendMode, Blender, GraphicsPipeline, PathTessellator, Rasterizer};
 pub use cff::{interpret_cff_charstring, Outline, OutlineSegment};
+pub use cidfont::{parse_cmap, CidFont, CMap, Type0Resolver};
 pub use shading::{
     paint_shading_by_ref, render_pattern, render_shading, render_shading_into_target, PatternCache,
 };

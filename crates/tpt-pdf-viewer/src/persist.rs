@@ -31,7 +31,10 @@ pub struct AnnotationWriteReport {
 /// Persist every annotation in `overlay` into `doc` by writing the
 /// corresponding `/Annot` entries. The document is mutated in place;
 /// call `doc.save_to_vec()` to get the bytes.
-pub fn persist_overlay(doc: &mut PdfDocument, overlay: &EditingOverlay) -> PdfResult<AnnotationWriteReport> {
+pub fn persist_overlay(
+    doc: &mut PdfDocument,
+    overlay: &EditingOverlay,
+) -> PdfResult<AnnotationWriteReport> {
     let mut report = AnnotationWriteReport {
         considered: overlay.annotations().len(),
         ..Default::default()
@@ -103,12 +106,15 @@ fn build_annot(a: &OverlayAnnotation) -> Dictionary {
     d.set("Subtype", Object::Name(subtype));
     d.set(
         "Rect",
-        Object::Array(
-            rect.iter().map(|v| Object::Real(*v as f32)).collect(),
-        ),
+        Object::Array(rect.iter().map(|v| Object::Real(*v as f32)).collect()),
     );
     match a {
-        OverlayAnnotation::Highlight { color_rgb, opacity, contents, .. } => {
+        OverlayAnnotation::Highlight {
+            color_rgb,
+            opacity,
+            contents,
+            ..
+        } => {
             let c = color_to_array(*color_rgb);
             d.set("C", c);
             d.set("CA", Object::Real(*opacity));
@@ -116,37 +122,75 @@ fn build_annot(a: &OverlayAnnotation) -> Dictionary {
                 d.set("Contents", Object::string_literal(s.clone()));
             }
         }
-        OverlayAnnotation::Underline { color_rgb, contents, .. }
-        | OverlayAnnotation::StrikeOut { color_rgb, contents, .. }
-        | OverlayAnnotation::Squiggly { color_rgb, contents, .. } => {
+        OverlayAnnotation::Underline {
+            color_rgb,
+            contents,
+            ..
+        }
+        | OverlayAnnotation::StrikeOut {
+            color_rgb,
+            contents,
+            ..
+        }
+        | OverlayAnnotation::Squiggly {
+            color_rgb,
+            contents,
+            ..
+        } => {
             d.set("C", color_to_array(*color_rgb));
             if let Some(s) = contents {
                 d.set("Contents", Object::string_literal(s.clone()));
             }
         }
-        OverlayAnnotation::FreeText { text, color_rgb, font_size, .. } => {
+        OverlayAnnotation::FreeText {
+            text,
+            color_rgb,
+            font_size,
+            ..
+        } => {
             d.set("Contents", Object::string_literal(text.clone()));
             d.set("C", color_to_array(*color_rgb));
-            d.set("DS", Object::string_literal(format!("font-size: {font_size}")));
+            d.set(
+                "DS",
+                Object::string_literal(format!("font-size: {font_size}")),
+            );
         }
-        OverlayAnnotation::Ink { color_rgb, width_pt, .. } => {
+        OverlayAnnotation::Ink {
+            color_rgb,
+            width_pt,
+            ..
+        } => {
             d.set("C", color_to_array(*color_rgb));
             d.set("L", Object::Real(*width_pt));
         }
-        OverlayAnnotation::Shape { stroke_rgb, stroke_width_pt, .. } => {
+        OverlayAnnotation::Shape {
+            stroke_rgb,
+            stroke_width_pt,
+            ..
+        } => {
             d.set("C", color_to_array(*stroke_rgb));
             d.set("L", Object::Real(*stroke_width_pt));
         }
         OverlayAnnotation::Stamp { name, .. } => {
             d.set("Contents", Object::string_literal(name.clone()));
         }
-        OverlayAnnotation::Typewriter { text, color_rgb, font_size, .. } => {
+        OverlayAnnotation::Typewriter {
+            text,
+            color_rgb,
+            font_size,
+            ..
+        } => {
             d.set("Contents", Object::string_literal(text.clone()));
             d.set("C", color_to_array(*color_rgb));
-            d.set("DS", Object::string_literal(format!("font-size: {font_size}")));
+            d.set(
+                "DS",
+                Object::string_literal(format!("font-size: {font_size}")),
+            );
         }
         OverlayAnnotation::Signature { .. } => {}
-        OverlayAnnotation::Callout { text, color_rgb, .. } => {
+        OverlayAnnotation::Callout {
+            text, color_rgb, ..
+        } => {
             d.set("Contents", Object::string_literal(text.clone()));
             d.set("C", color_to_array(*color_rgb));
         }
@@ -159,11 +203,7 @@ fn build_annot(a: &OverlayAnnotation) -> Dictionary {
 }
 
 fn color_to_array(c: [f32; 3]) -> Object {
-    Object::Array(
-        c.iter()
-            .map(|v| Object::Real(*v))
-            .collect(),
-    )
+    Object::Array(c.iter().map(|v| Object::Real(*v)).collect())
 }
 
 fn page_object_id(inner: &lopdf::Document, page_1_indexed: usize) -> PdfResult<ObjectId> {
@@ -229,10 +269,7 @@ fn walk_pages(
 
 /// Convenience: persist the overlay into a fresh copy of `doc`,
 /// returning the new bytes. The original `doc` is left untouched.
-pub fn persist_overlay_to_bytes(
-    doc: &PdfDocument,
-    overlay: &EditingOverlay,
-) -> PdfResult<Vec<u8>> {
+pub fn persist_overlay_to_bytes(doc: &PdfDocument, overlay: &EditingOverlay) -> PdfResult<Vec<u8>> {
     let mut copy = doc.clone();
     persist_overlay(&mut copy, overlay)?;
     let mut buf = Vec::new();
@@ -255,10 +292,7 @@ mod tests {
         let mut doc = lopdf::Document::with_version("1.4");
         let pages_id = doc.new_object_id();
         let content = b"BT /F1 18 Tf 72 720 Td (X) Tj ET".to_vec();
-        let content_id = doc.add_object(lopdf::Stream::new(
-            lopdf::Dictionary::new(),
-            content,
-        ));
+        let content_id = doc.add_object(lopdf::Stream::new(lopdf::Dictionary::new(), content));
         let mut page = lopdf::Dictionary::new();
         page.set("Type", lopdf::Object::Name(b"Page".to_vec()));
         page.set("Parent", lopdf::Object::Reference(pages_id));
@@ -275,12 +309,14 @@ mod tests {
             "Kids",
             lopdf::Object::Array(vec![lopdf::Object::Reference(page_id)]),
         );
-        doc.objects.insert(pages_id, lopdf::Object::Dictionary(pages));
+        doc.objects
+            .insert(pages_id, lopdf::Object::Dictionary(pages));
         let mut catalog = lopdf::Dictionary::new();
         catalog.set("Type", lopdf::Object::Name(b"Catalog".to_vec()));
         catalog.set("Pages", lopdf::Object::Reference(pages_id));
         let catalog_id = doc.add_object(lopdf::Object::Dictionary(catalog));
-        doc.trailer.set("Root", lopdf::Object::Reference(catalog_id));
+        doc.trailer
+            .set("Root", lopdf::Object::Reference(catalog_id));
         let mut buf = Vec::new();
         doc.save_to(&mut buf).unwrap();
         buf

@@ -93,7 +93,13 @@ pub fn extract(doc: &PdfDocument) -> PdfResult<LayerState> {
     let off: Vec<ObjectId> = match props.get(b"OFF") {
         Ok(Object::Array(a)) => a
             .iter()
-            .filter_map(|o| if let Object::Reference(r) = o { Some(*r) } else { None })
+            .filter_map(|o| {
+                if let Object::Reference(r) = o {
+                    Some(*r)
+                } else {
+                    None
+                }
+            })
             .collect(),
         _ => Vec::new(),
     };
@@ -149,9 +155,7 @@ pub fn apply(doc: &mut PdfDocument, state: &LayerState) -> PdfResult<usize> {
             _ => continue,
         };
         let layer_id = i as u32;
-        let visible = state
-            .visible(layer_id)
-            .unwrap_or(true);
+        let visible = state.visible(layer_id).unwrap_or(true);
         if !visible {
             off.push(Object::Reference(id));
             changed += 1;
@@ -159,7 +163,9 @@ pub fn apply(doc: &mut PdfDocument, state: &LayerState) -> PdfResult<usize> {
     }
     props.set("OFF", Object::Array(off));
     catalog.set("OCProperties", Object::Reference(oc_props_ref));
-    inner.objects.insert(oc_props_ref, Object::Dictionary(props));
+    inner
+        .objects
+        .insert(oc_props_ref, Object::Dictionary(props));
     inner.objects.insert(root, Object::Dictionary(catalog));
     Ok(changed)
 }
@@ -206,10 +212,7 @@ mod tests {
         // Two OCG layers.
         let mut ocg1 = Dictionary::new();
         ocg1.set("Type", Object::Name(b"OCG".to_vec()));
-        ocg1.set(
-            "Name",
-            Object::string_literal("Background"),
-        );
+        ocg1.set("Name", Object::string_literal("Background"));
         let ocg1_id = doc.add_object(Object::Dictionary(ocg1));
 
         let mut ocg2 = Dictionary::new();
@@ -262,9 +265,13 @@ mod tests {
         // OFF array should now contain ocg1.
         let inner = doc.inner.as_ref().unwrap();
         let root = inner.trailer.get(b"Root").unwrap().clone();
-        let Object::Reference(root_id) = root else { panic!() };
+        let Object::Reference(root_id) = root else {
+            panic!()
+        };
         let cat = inner.objects.get(&root_id).unwrap().clone();
-        let Object::Dictionary(cat) = cat else { panic!() };
+        let Object::Dictionary(cat) = cat else {
+            panic!()
+        };
         let Object::Reference(ocp_id) = cat.get(b"OCProperties").unwrap().clone() else {
             panic!()
         };

@@ -25,8 +25,8 @@ use lopdf::{Dictionary, Object, Stream};
 
 use crate::compression::{decode_stream, encode_stream};
 use crate::error::{PdfError, PdfResult};
-use crate::{Filter, Stream as CoreStream};
 use crate::PdfDocument;
+use crate::{Filter, Stream as CoreStream};
 
 /// Summary of what an optimisation pass did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -213,7 +213,9 @@ fn collect_refs_into(obj: &Object, out: &mut VecDeque<(u32, u16)>) {
 
 fn approx_object_size(obj: &Object) -> usize {
     match obj {
-        Object::Stream(s) => s.content.len() + s.dict.iter().map(|(k, _)| k.len() + 16).sum::<usize>(),
+        Object::Stream(s) => {
+            s.content.len() + s.dict.iter().map(|(k, _)| k.len() + 16).sum::<usize>()
+        }
         Object::Dictionary(d) => d.iter().map(|(k, _)| k.len() + 16).sum(),
         Object::Array(a) => a.len() * 8,
         Object::String(b, _) => b.len(),
@@ -244,12 +246,15 @@ mod tests {
         let mut p = lopdf::Dictionary::new();
         p.set("Type", Object::Name(b"Page".to_vec()));
         p.set("Parent", Object::Reference(pages_id));
-        p.set("MediaBox", Object::Array(vec![
-            Object::Integer(0),
-            Object::Integer(0),
-            Object::Integer(612),
-            Object::Integer(792),
-        ]));
+        p.set(
+            "MediaBox",
+            Object::Array(vec![
+                Object::Integer(0),
+                Object::Integer(0),
+                Object::Integer(612),
+                Object::Integer(792),
+            ]),
+        );
         p.set("Contents", Object::Reference(content_id));
         doc.objects.insert(page_id, Object::Dictionary(p));
 

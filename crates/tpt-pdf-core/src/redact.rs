@@ -181,7 +181,10 @@ pub fn commit(doc: &mut PdfDocument, page: &PageRedactions) -> PdfResult<usize> 
             arr.push(Object::Reference(overlay_id));
         }
         Ok(Object::Reference(existing)) => {
-            let arr = Object::Array(vec![Object::Reference(*existing), Object::Reference(overlay_id)]);
+            let arr = Object::Array(vec![
+                Object::Reference(*existing),
+                Object::Reference(overlay_id),
+            ]);
             page_dict.set("Contents", arr);
         }
         _ => {
@@ -227,11 +230,7 @@ fn build_redact_annot(rect: RedactRect, page_1_indexed: usize) -> Dictionary {
     d.set("Subtype", Object::Name(b"Redact".to_vec()));
     d.set(
         "Rect",
-        Object::Array(
-            rect.iter()
-                .map(|v| Object::Real(*v as f32))
-                .collect(),
-        ),
+        Object::Array(rect.iter().map(|v| Object::Real(*v as f32)).collect()),
     );
     // F = 0x80 (Print) | 0x04 (NoView) | 0x02 (Hidden) = 0x86 = 134
     // We also want NoZoom (0x08) for safety, total 142.
@@ -262,9 +261,9 @@ fn page_object_id(inner: &lopdf::Document, page_1_indexed: usize) -> PdfResult<O
     };
     let mut found = Vec::new();
     walk_pages(inner, pages_root, &mut found, 0)?;
-    let idx = page_1_indexed.checked_sub(1).ok_or_else(|| {
-        PdfError::Parse("page index must be 1-indexed".into())
-    })?;
+    let idx = page_1_indexed
+        .checked_sub(1)
+        .ok_or_else(|| PdfError::Parse("page index must be 1-indexed".into()))?;
     found
         .get(idx)
         .copied()
@@ -377,23 +376,15 @@ mod tests {
                     None
                 }
             })
-            .any(|c| {
-                String::from_utf8_lossy(&c).contains("10.0000 10.0000 90.0000 40.0000 re f")
-            });
+            .any(|c| String::from_utf8_lossy(&c).contains("10.0000 10.0000 90.0000 40.0000 re f"));
         assert!(has_overlay, "overlay stream not found");
-        let has_annot = doc
-            .inner
-            .as_ref()
-            .unwrap()
-            .objects
-            .values()
-            .any(|o| {
-                if let Object::Dictionary(d) = o {
-                    matches!(d.get(b"Subtype"), Ok(Object::Name(n)) if n == b"Redact")
-                } else {
-                    false
-                }
-            });
+        let has_annot = doc.inner.as_ref().unwrap().objects.values().any(|o| {
+            if let Object::Dictionary(d) = o {
+                matches!(d.get(b"Subtype"), Ok(Object::Name(n)) if n == b"Redact")
+            } else {
+                false
+            }
+        });
         assert!(has_annot, "Redact annotation not written");
     }
 

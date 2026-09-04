@@ -54,17 +54,19 @@ pub use encryption::{
 };
 pub use error::{PdfError, PdfResult};
 pub use metadata::{set_metadata, DocumentInfo, XmpPacket};
-pub use pages::{
-    delete_page, extract_page, insert_blank_page, merge, reorder_pages, rotate_page, PageSize,
-    Rotation,
-};
-pub use optimize::{recompress_streams, strip_unused_objects, SizeReport};
 pub use object::{
     Annotation, Color, ColorSpace, Dictionary, Filter, ObjRef, PagesRef, PdfObject, PdfString,
     PropertiesDict, Rect, Stream,
 };
-pub use redact::{commit as commit_redactions, coverage_report, CoverageReport, PageRedactions, RedactRect};
 pub use ocg::{apply as apply_ocg_state, extract as extract_ocg, Layer, LayerState};
+pub use optimize::{recompress_streams, strip_unused_objects, SizeReport};
+pub use pages::{
+    delete_page, extract_page, insert_blank_page, merge, reorder_pages, rotate_page, PageSize,
+    Rotation,
+};
+pub use redact::{
+    commit as commit_redactions, coverage_report, CoverageReport, PageRedactions, RedactRect,
+};
 pub use xref::{
     find_xref_offset, parse_trailer_dict, parse_xref, ParsedTrailer, XrefEntry, XrefSection,
     XrefTable,

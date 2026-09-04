@@ -252,3 +252,65 @@ fn subset_font_for_rendering_returns_a_smaller_program_that_still_parses() {
     let _ = font.glyph_index('H');
     let _ = original_len;
 }
+
+// ------------------------------------------ CIDFont (Type 0) CFF integration
+
+/// Hand-roll a tiny CFF program with two glyphs, then build a Type0Resolver
+/// around it and confirm the CMap→CID→GID→charstring chain produces a
+/// non-empty outline for the mapped code and `None` for an out-of-range one.
+#[test]
+fn type0_resolver_drives_cff_charstring_lookup_chain() {
+    use tpt_pdf_render::Type0Resolver;
+    // CFF: header(4) + Name INDEX empty(2) + Top DICT INDEX(8) + CharStrings(8) = 22
+    let mut cff: Vec<u8> = vec![0x01, 0x00, 0x04, 0x04];
+    cff.extend_from_slice(&[0x00, 0x00]);
+    cff.extend_from_slice(&[0x00, 0x01, 0x01, 0x01, 0x04, 153, 12, 36]); // charstrings @ 14
+    // CharStrings INDEX: glyph 0 = endchar (1 byte), glyph 1 = rmoveto
+    // (10 20) + endchar (4 bytes total). Offsets [1,2,6].
+    cff.extend_from_slice(&[0x00, 0x02, 0x01, 0x01, 0x02, 0x06, 14, 149, 159, 21, 14]);
+
+    let resolver = Type0Resolver::new(&[], cff, &[]).expect("resolver");
+    // Identity-H: code 0x0000 → CID 0 → GID 0 → charstring 0 (endchar).
+    let cs = resolver.resolve(&[0x00, 0x00]).expect("cid 0");
+    assert_eq!(cs, &[14], "glyph 0 should be the bare endchar");
+
+    // code 0x0001 → CID 1 → GID 1 → the rmoveto + endchar program.
+    let cs = resolver.resolve(&[0x00, 0x01]).expect("cid 1");
+    assert_eq!(cs, &[149, 159, 21, 14]);
+
+    // code 0x0002 has no GID in the charstring INDEX.
+    assert!(resolver.resolve(&[0x00, 0x02]).is_none());
+
+    // `render_code` should produce a non-empty outline for the second glyph.
+    let outline = resolver
+        .render_code(&[0x00, 0x01], &tpt_pdf_render::executor::Matrix::IDENTITY)
+        .expect("outline");
+    assert!(
+        !outline.segments.is_empty(),
+        "rmoveto glyph should produce at least one segment"
+    );
+}
+
+/// Confirm `/CIDToGIDMap` as a stream of u16 GIDs is honoured: a CID not
+/// equal to its GID is correctly looked up.
+#[test]
+fn type0_resolver_honours_cid_to_gid_map_stream() {
+    use tpt_pdf_render::Type0Resolver;
+    let mut cff: Vec<u8> = vec![0x01, 0x00, 0x04, 0x04];
+    cff.extend_from_slice(&[0x00, 0x00]);
+    cff.extend_from_slice(&[0x00, 0x01, 0x01, 0x01, 0x04, 153, 12, 36]);
+    cff.extend_from_slice(&[0x00, 0x02, 0x01, 0x01, 0x02, 0x03, 14, 14]);
+
+    // Two GID entries: CID 0 → GID 1, CID 1 → GID 0 (swapped).
+    let mut gid_map: Vec<u8> = Vec::new();
+    gid_map.extend_from_slice(&0u16.to_be_bytes());
+    gid_map.extend_from_slice(&1u16.to_be_bytes());
+
+    let resolver = Type0Resolver::new(&[], cff, &gid_map).expect("resolver");
+    // Identity-H code 0x0000 → CID 0 → GID 1 → charstring 1 (endchar).
+    let cs = resolver.resolve(&[0x00, 0x00]).expect("cid 0");
+    assert_eq!(cs, &[14]);
+    // Identity-H code 0x0001 → CID 1 → GID 0 → charstring 0.
+    let cs = resolver.resolve(&[0x00, 0x01]).expect("cid 1");
+    assert_eq!(cs, &[14]);
+}

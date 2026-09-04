@@ -115,9 +115,7 @@ pub fn set_metadata(doc: &mut PdfDocument, info: &DocumentInfo) -> PdfResult<()>
     };
     // Overwrite the existing object, in case some fields were removed.
     inner.objects.insert(info_id, Object::Dictionary(dict));
-    inner
-        .trailer
-        .set(b"Info", Object::Reference(info_id));
+    inner.trailer.set(b"Info", Object::Reference(info_id));
     Ok(())
 }
 
@@ -201,8 +199,10 @@ fn regex_lite() -> &'static regex::Regex {
     use std::sync::OnceLock;
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        regex::Regex::new(r"<([a-zA-Z][\w-]*:[a-zA-Z][\w-]*)[^>]*>([^<]*)</[a-zA-Z][\w-]*:[a-zA-Z][\w-]*>")
-            .expect("XMP regex")
+        regex::Regex::new(
+            r"<([a-zA-Z][\w-]*:[a-zA-Z][\w-]*)[^>]*>([^<]*)</[a-zA-Z][\w-]*:[a-zA-Z][\w-]*>",
+        )
+        .expect("XMP regex")
     })
 }
 
@@ -234,19 +234,25 @@ mod tests {
                 let mut d = lopdf::Dictionary::new();
                 d.set("Type", Object::Name(b"Page".to_vec()));
                 d.set("Parent", Object::Reference(pages_id));
-                d.set("MediaBox", Object::Array(vec![
-                    Object::Integer(0),
-                    Object::Integer(0),
-                    Object::Integer(612),
-                    Object::Integer(792),
-                ]));
+                d.set(
+                    "MediaBox",
+                    Object::Array(vec![
+                        Object::Integer(0),
+                        Object::Integer(0),
+                        Object::Integer(612),
+                        Object::Integer(792),
+                    ]),
+                );
                 d.set("Contents", Object::Reference(content_id));
                 d
             }),
         );
         doc.objects.insert(
             content_id,
-            Object::Stream(lopdf::Stream::new(lopdf::Dictionary::new(), b"BT ET".to_vec())),
+            Object::Stream(lopdf::Stream::new(
+                lopdf::Dictionary::new(),
+                b"BT ET".to_vec(),
+            )),
         );
         let catalog_id = doc.new_object_id();
         doc.objects.insert(
@@ -343,7 +349,13 @@ mod tests {
           </rdf:RDF>
         </x:xmpmeta>"#;
         let fields = parse_xmp_fields(packet);
-        assert_eq!(fields.get("dc:title").map(String::as_str), Some("My Document"));
-        assert_eq!(fields.get("xmp:CreatorTool").map(String::as_str), Some("rust"));
+        assert_eq!(
+            fields.get("dc:title").map(String::as_str),
+            Some("My Document")
+        );
+        assert_eq!(
+            fields.get("xmp:CreatorTool").map(String::as_str),
+            Some("rust")
+        );
     }
 }

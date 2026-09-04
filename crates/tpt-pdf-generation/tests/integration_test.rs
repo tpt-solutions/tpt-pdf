@@ -461,3 +461,72 @@ fn sign_with_byte_range_injects_signature() {
     assert!(found_byterange, "ByteRange still all zeros");
     assert!(found_contents, "Contents placeholder not replaced");
 }
+
+// -------------------------------------------------- PDF/A conformance suite
+
+#[test]
+fn pdf_a_validator_flags_missing_output_intent() {
+    let mut builder = PdfBuilder::new();
+    let page = PageBuilder::new().text("x", black_text(12.0));
+    builder.add_page(page);
+    let doc = builder.build().expect("build");
+    let report = PdfAValidator::new()
+        .validate(&doc, PdfAConformance::PdfA1B)
+        .expect("validate");
+    assert!(
+        report.errors.iter().any(|e| e.code == "E_PDFA_OUTPUT_INTENT"),
+        "expected E_PDFA_OUTPUT_INTENT error, got {:?}",
+        report.errors
+    );
+}
+
+#[test]
+fn pdf_a_make_compliant_adds_output_intent() {
+    let mut builder = PdfBuilder::new();
+    let page = PageBuilder::new().text("x", black_text(12.0));
+    builder.add_page(page);
+    let mut doc = builder.build().expect("build");
+    PdfAValidator::new()
+        .make_compliant(&mut doc, PdfAConformance::PdfA1B)
+        .expect("make_compliant");
+    let report = PdfAValidator::new()
+        .validate(&doc, PdfAConformance::PdfA1B)
+        .expect("validate");
+    assert!(
+        !report.errors.iter().any(|e| e.code == "E_PDFA_OUTPUT_INTENT"),
+        "output-intent error not resolved by make_compliant, errors={:?}",
+        report.errors
+    );
+    // And the catalog should now have an OutputIntents array.
+    let inner = doc.inner.as_ref().expect("inner");
+    let catalog_id = inner.trailer.get(b"Root").ok().and_then(|o| o.as_reference().ok()).expect("root");
+    let catalog = match inner.objects.get(&catalog_id) {
+        Some(Object::Dictionary(d)) => d,
+        _ => panic!("catalog not dict"),
+    };
+    let oi = catalog.get(b"OutputIntents").ok().and_then(|o| o.as_array().ok()).expect("OutputIntents array");
+    assert!(!oi.is_empty(), "OutputIntents should not be empty");
+}
+
+#[test]
+fn pdf_a_make_compliant_creates_minimal_srgb_icc_stream() {
+    let mut builder = PdfBuilder::new();
+    let page = PageBuilder::new().text("x", black_text(12.0));
+    builder.add_page(page);
+    let mut doc = builder.build().expect("build");
+    PdfAValidator::new()
+        .make_compliant(&mut doc, PdfAConformance::PdfA1B)
+        .expect("make_compliant");
+    let inner = doc.inner.as_ref().expect("inner");
+    let mut found_icc = false;
+    for (_id, obj) in inner.objects.iter() {
+        if let Object::Stream(s) = obj {
+            // ICC profile streams carry /N = number of components.
+            if s.dict.has(b"N") {
+                assert!(s.content.len() >= 128, "ICC stream should be at least 128 bytes");
+                found_icc = true;
+            }
+        }
+    }
+    assert!(found_icc, "no ICC profile stream registered after make_compliant");
+}
