@@ -182,10 +182,8 @@ fn blocks_have_measured_widths() {
     .unwrap();
     assert_eq!(blocks.len(), 1);
     let block = &blocks[0];
-    assert!(
-        block.bbox.x2 - block.bbox.x1 > 50.0,
-        "width should grow past starting x"
-    );
+    // The box starts where the text starts (x = 50), not at the BT origin.
+    assert!((block.bbox.x1 - 50.0).abs() < 1e-9, "x1 = {}", block.bbox.x1);
     assert!(block.bbox.x2 - block.bbox.x1 >= 8.0 * 12.0 * 0.5);
     assert_eq!(block.text, "ABCDEFGH");
 }

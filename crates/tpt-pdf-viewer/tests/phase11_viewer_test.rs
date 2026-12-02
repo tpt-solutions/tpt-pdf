@@ -299,3 +299,94 @@ fn prefetch_neighbours_renders_pages_around_the_current_page() {
     // Prefetching again skips pages that are already cached.
     assert_eq!(v.prefetch_neighbours(2), 0);
 }
+
+// ------------------------------------------------------- search highlights
+
+fn pdf_with_content(content: &str) -> Vec<u8> {
+    use lopdf::{Dictionary, Document, Object, Stream};
+    let mut doc = Document::with_version("1.4");
+    let pages_id = doc.new_object_id();
+    let content_id = doc.add_object(Stream::new(Dictionary::new(), content.as_bytes().to_vec()));
+    let mut font = Dictionary::new();
+    font.set("Type", Object::Name(b"Font".to_vec()));
+    font.set("Subtype", Object::Name(b"Type1".to_vec()));
+    font.set("BaseFont", Object::Name(b"Courier".to_vec()));
+    let font_id = doc.add_object(font);
+    let mut fonts = Dictionary::new();
+    fonts.set("F1", Object::Reference(font_id));
+    let mut resources = Dictionary::new();
+    resources.set("Font", Object::Dictionary(fonts));
+    let mut page = Dictionary::new();
+    page.set("Type", Object::Name(b"Page".to_vec()));
+    page.set("Parent", Object::Reference(pages_id));
+    page.set(
+        "MediaBox",
+        Object::Array(vec![0.into(), 0.into(), 612.into(), 792.into()]),
+    );
+    page.set("Contents", Object::Reference(content_id));
+    page.set("Resources", Object::Dictionary(resources));
+    let page_id = doc.add_object(page);
+    let mut pages = Dictionary::new();
+    pages.set("Type", Object::Name(b"Pages".to_vec()));
+    pages.set("Kids", Object::Array(vec![Object::Reference(page_id)]));
+    pages.set("Count", Object::Integer(1));
+    doc.objects.insert(pages_id, Object::Dictionary(pages));
+    let mut catalog = Dictionary::new();
+    catalog.set("Type", Object::Name(b"Catalog".to_vec()));
+    catalog.set("Pages", Object::Reference(pages_id));
+    let catalog_id = doc.add_object(catalog);
+    doc.trailer.set("Root", Object::Reference(catalog_id));
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+#[test]
+fn search_highlight_sits_inside_the_matched_text_block() {
+    // "Hello World" starts at x = 100, y = 700, 12 pt Courier.
+    let bytes = pdf_with_content("BT /F1 12 Tf 100 700 Td (Hello World) Tj ET");
+    let doc = PdfDocument::load(&bytes).unwrap();
+    let rects = tpt_pdf_viewer::search::highlight_rects(&doc, 1, "world").unwrap();
+    assert_eq!(rects.len(), 1, "one match: {rects:?}");
+    let [x1, y1, x2, y2] = rects[0];
+    // The block spans x = 100..166 (11 characters at 6 pt). "World" starts at
+    // character 6, so its estimated span is 136..166.
+    assert!((x1 - 136.0).abs() < 1.0, "x1 = {x1}");
+    assert!((x2 - 166.0).abs() < 1.0, "x2 = {x2}");
+    assert!(y1 <= 700.0 && y2 >= 700.0, "vertical span {y1}..{y2} must include the baseline");
+    // Missing text gives no rectangles.
+    assert!(tpt_pdf_viewer::search::highlight_rects(&doc, 1, "zzz").unwrap().is_empty());
+}
+
+
+// ------------------------------------------------- table overlay, real table
+
+#[test]
+fn table_overlay_finds_a_real_text_grid() {
+    // 3 x 3 grid of short cell texts on aligned baselines, 100 pt apart in x
+    // and 30 pt apart in y, with ruled lines drawn between them.
+    let mut content = String::new();
+    let labels = [["A1", "B1", "C1"], ["A2", "B2", "C2"], ["A3", "B3", "C3"]];
+    for (r, row) in labels.iter().enumerate() {
+        for (c, label) in row.iter().enumerate() {
+            let x = 100 + c * 100;
+            let y = 600 - r * 30;
+            content.push_str(&format!("BT /F1 12 Tf {x} {y} Td ({label}) Tj ET\n"));
+        }
+    }
+    for r in 0..=3 {
+        let y = 590 - r * 30;
+        content.push_str(&format!("100 {y} m 400 {y} l S\n"));
+    }
+    let bytes = pdf_with_content(&content);
+    let doc = PdfDocument::load(&bytes).unwrap();
+    let (bitmap, cells) = tpt_pdf_viewer::table_grid_preview(&doc, 1, 72.0).unwrap();
+    assert!(cells >= 9, "expected at least the 9 cells of the grid, got {cells}");
+    assert_eq!(bitmap.width, 612);
+    assert_eq!(bitmap.height, 792);
+    // Some overlay colour must be present.
+    let magenta = (0..bitmap.data.len() / 4)
+        .filter(|i| bitmap.data[i * 4..i * 4 + 4] == tpt_pdf_viewer::GRID_RGBA)
+        .count();
+    assert!(magenta > 0, "no overlay pixels drawn");
+}

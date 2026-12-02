@@ -206,6 +206,52 @@ pub fn search_page(doc: &PdfDocument, page_1_indexed: usize, needle: &str) -> Ve
     SearchController::new().search_page(doc, page_1_indexed, needle)
 }
 
+/// Approximate highlight rectangles for `needle` on one page, in PDF user
+/// space, one per match (case-insensitive).
+///
+/// The extractor gives a bounding box per text block, not per glyph, so the
+/// match position is estimated by splitting the block's width evenly across
+/// its characters. This is exact for monospaced text and approximate for
+/// proportional fonts; it is good enough for drawing a highlight, not for
+/// measuring text.
+pub fn highlight_rects(
+    doc: &PdfDocument,
+    page_1_indexed: usize,
+    needle: &str,
+) -> tpt_pdf_core::PdfResult<Vec<[f64; 4]>> {
+    if needle.is_empty() {
+        return Ok(Vec::new());
+    }
+    let page = doc.get_page(page_1_indexed)?;
+    let blocks = TextExtractor::new().extract_text_blocks(&page, doc)?;
+    let needle_lower: Vec<char> = needle.to_lowercase().chars().collect();
+    let mut rects = Vec::new();
+    for block in &blocks {
+        let chars: Vec<char> = block.text.chars().collect();
+        let lower: Vec<char> = chars.iter().flat_map(|c| c.to_lowercase()).collect();
+        // Lowercasing can change length for some characters; only use the
+        // block when the two views line up, so indices map back exactly.
+        if lower.len() != chars.len() || needle_lower.is_empty() {
+            continue;
+        }
+        let n = needle_lower.len();
+        let width = block.bbox.x2 - block.bbox.x1;
+        let total = chars.len() as f64;
+        let mut i = 0;
+        while i + n <= lower.len() {
+            if lower[i..i + n] == needle_lower[..] {
+                let x1 = block.bbox.x1 + width * (i as f64 / total);
+                let x2 = block.bbox.x1 + width * ((i + n) as f64 / total);
+                rects.push([x1, block.bbox.y1, x2, block.bbox.y2]);
+                i += n;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    Ok(rects)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,3 +338,4 @@ mod tests {
         assert_eq!(hits[0].page_1_indexed, 2);
     }
 }
+
