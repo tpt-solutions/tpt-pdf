@@ -1069,3 +1069,239 @@ mod tests {
         assert!(s.contains("hello") || s.contains("world"));
     }
 }
+
+/// Write form values into the AcroForm field dictionaries of `doc` and return
+/// the result as a new [`PdfDocument`].
+///
+/// Each field dictionary whose `/T` matches a key in `filler` (either the
+/// partial name or the dotted fully-qualified name built from `/Parent`
+/// ancestors) gets its `/V` set:
+/// - `Text` and `Choice` become text strings (UTF-16BE when non-ASCII),
+/// - `Radio` becomes a name,
+/// - `Checkbox(true)` becomes `/Yes` and `Checkbox(false)` becomes `/Off`,
+/// - `ChoiceIndex(i)` becomes the i-th `/Opt` entry as a text string.
+///
+/// `/NeedAppearances` is set on the AcroForm so viewers regenerate widget
+/// appearances. Widget appearance streams (`/AP`) are not rebuilt here.
+///
+/// The input is not modified. The returned document is serialised and
+/// re-parsed, so it is independent of `doc`. As with [`PdfDocument::save`],
+/// the output keeps the trailer `/Encrypt` entry if `doc` had one.
+pub fn write_form_fields_to_pdf(doc: &PdfDocument, filler: &FormFiller) -> PdfResult<PdfDocument> {
+    use tpt_pdf_core::PdfError;
+
+    let inner = doc
+        .inner
+        .as_ref()
+        .ok_or_else(|| PdfError::Parse("No inner document".into()))?;
+    let mut lo = inner.clone();
+
+    let field_ids: Vec<lopdf::ObjectId> = lo
+        .objects
+        .iter()
+        .filter(|(_, obj)| obj.as_dict().map(|d| d.get(b"T").is_ok()).unwrap_or(false))
+        .map(|(id, _)| *id)
+        .collect();
+
+    for id in field_ids {
+        let dict = match lo.get_object(id).and_then(|o| o.as_dict()) {
+            Ok(d) => d.clone(),
+            Err(_) => continue,
+        };
+        let partial = match dict.get(b"T").ok().and_then(|t| t.as_str().ok()) {
+            Some(t) => String::from_utf8_lossy(t).into_owned(),
+            None => continue,
+        };
+        let full = fully_qualified_name(&lo, &dict, &partial);
+        let Some(value) = filler.get(&full).or_else(|| filler.get(&partial)).cloned() else {
+            continue;
+        };
+        let new_v = form_value_to_object(&lo, &dict, &value);
+        if let Ok(d) = lo.get_object_mut(id).and_then(|o| o.as_dict_mut()) {
+            d.set("V", new_v);
+        }
+    }
+
+    // Ask viewers to regenerate widget appearances.
+    if let Some(acro_id) = catalog_acroform_id(&lo) {
+        if let Ok(d) = lo.get_object_mut(acro_id).and_then(|o| o.as_dict_mut()) {
+            d.set("NeedAppearances", lopdf::Object::Boolean(true));
+        }
+    }
+
+    let mut buf = Vec::new();
+    lo.save_to(&mut buf).map_err(PdfError::Io)?;
+    PdfDocument::load(&buf)
+}
+
+/// Dotted name built from `/T` of the field and its `/Parent` ancestors.
+fn fully_qualified_name(lo: &lopdf::Document, dict: &lopdf::Dictionary, partial: &str) -> String {
+    let mut parts = vec![partial.to_string()];
+    let mut parent = dict.get(b"Parent").ok().and_then(|p| p.as_reference().ok());
+    let mut hops = 0;
+    while let Some(pid) = parent {
+        hops += 1;
+        if hops > 64 {
+            break;
+        }
+        let Ok(pdict) = lo.get_object(pid).and_then(|o| o.as_dict()) else {
+            break;
+        };
+        if let Ok(t) = pdict.get(b"T").and_then(|t| t.as_str()) {
+            parts.push(String::from_utf8_lossy(t).into_owned());
+        }
+        parent = pdict.get(b"Parent").ok().and_then(|p| p.as_reference().ok());
+    }
+    parts.reverse();
+    parts.join(".")
+}
+
+fn form_value_to_object(
+    lo: &lopdf::Document,
+    dict: &lopdf::Dictionary,
+    value: &FormValue,
+) -> lopdf::Object {
+    use lopdf::{Object, StringFormat};
+    let text_string = |s: &str| -> Object {
+        if s.is_ascii() {
+            Object::String(s.as_bytes().to_vec(), StringFormat::Literal)
+        } else {
+            let mut bytes = vec![0xFE, 0xFF];
+            for unit in s.encode_utf16() {
+                bytes.extend_from_slice(&unit.to_be_bytes());
+            }
+            Object::String(bytes, StringFormat::Literal)
+        }
+    };
+    match value {
+        FormValue::Text(s) | FormValue::Choice(s) => text_string(s),
+        FormValue::Radio(s) => Object::Name(s.as_bytes().to_vec()),
+        FormValue::Checkbox(on) => Object::Name(if *on { b"Yes".to_vec() } else { b"Off".to_vec() }),
+        FormValue::ChoiceIndex(i) => {
+            let opts: Vec<Object> = match dict.get(b"Opt").ok() {
+                Some(Object::Array(a)) => a.clone(),
+                Some(Object::Reference(id)) => lo
+                    .get_object(*id)
+                    .ok()
+                    .and_then(|o| o.as_array().ok())
+                    .cloned()
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let entry = opts.get(*i).map(|o| match o {
+                // [export display] pairs: the export value is first.
+                Object::Array(pair) => pair.first().cloned().unwrap_or(Object::Null),
+                other => other.clone(),
+            });
+            match entry.and_then(|o| o.as_str().ok().map(|s| s.to_vec())) {
+                Some(bytes) => Object::String(bytes, StringFormat::Literal),
+                None => text_string(&i.to_string()),
+            }
+        }
+    }
+}
+
+fn catalog_acroform_id(lo: &lopdf::Document) -> Option<lopdf::ObjectId> {
+    let root = lo.trailer.get(b"Root").ok()?.as_reference().ok()?;
+    let catalog = lo.get_object(root).ok()?.as_dict().ok()?;
+    catalog.get(b"AcroForm").ok()?.as_reference().ok()
+}
+
+#[cfg(test)]
+mod form_writeback_tests {
+    use super::*;
+    use crate::annotations::{form_fields, Annotation};
+    use lopdf::{Dictionary, Document, Object};
+
+    /// One page with one text widget named "email" (value "old").
+    fn form_pdf() -> Vec<u8> {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let mut widget = Dictionary::new();
+        widget.set("Type", Object::Name(b"Annot".to_vec()));
+        widget.set("Subtype", Object::Name(b"Widget".to_vec()));
+        widget.set(
+            "Rect",
+            Object::Array(vec![10.into(), 10.into(), 200.into(), 30.into()]),
+        );
+        widget.set("T", Object::string_literal("email"));
+        widget.set("FT", Object::Name(b"Tx".to_vec()));
+        widget.set("V", Object::string_literal("old"));
+        let widget_id = doc.add_object(Object::Dictionary(widget));
+        let mut page = Dictionary::new();
+        page.set("Type", Object::Name(b"Page".to_vec()));
+        page.set("Parent", Object::Reference(pages_id));
+        page.set(
+            "MediaBox",
+            Object::Array(vec![0.into(), 0.into(), 300.into(), 300.into()]),
+        );
+        page.set("Annots", Object::Array(vec![Object::Reference(widget_id)]));
+        let page_id = doc.add_object(Object::Dictionary(page));
+        let mut pages = Dictionary::new();
+        pages.set("Type", Object::Name(b"Pages".to_vec()));
+        pages.set("Kids", Object::Array(vec![Object::Reference(page_id)]));
+        pages.set("Count", 1);
+        doc.objects.insert(pages_id, Object::Dictionary(pages));
+        let mut acro = Dictionary::new();
+        acro.set("Fields", Object::Array(vec![Object::Reference(widget_id)]));
+        let acro_id = doc.add_object(Object::Dictionary(acro));
+        let mut catalog = Dictionary::new();
+        catalog.set("Type", Object::Name(b"Catalog".to_vec()));
+        catalog.set("Pages", Object::Reference(pages_id));
+        catalog.set("AcroForm", Object::Reference(acro_id));
+        let catalog_id = doc.add_object(Object::Dictionary(catalog));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+        let mut buf = Vec::new();
+        doc.save_to(&mut buf).unwrap();
+        buf
+    }
+
+    fn widget_value(doc: &PdfDocument, name: &str) -> Option<String> {
+        form_fields(doc).into_iter().find_map(|a| match a {
+            Annotation::Widget {
+                field_name, value, ..
+            } if field_name == name => value,
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn writes_text_value_and_reloads() {
+        let doc = PdfDocument::load(&form_pdf()).unwrap();
+        assert_eq!(widget_value(&doc, "email").as_deref(), Some("old"));
+
+        let mut filler = FormFiller::new();
+        filler.set_text("email", "hi@example.com");
+        let out = write_form_fields_to_pdf(&doc, &filler).unwrap();
+        assert_eq!(widget_value(&out, "email").as_deref(), Some("hi@example.com"));
+        // The input document is untouched.
+        assert_eq!(widget_value(&doc, "email").as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored() {
+        let doc = PdfDocument::load(&form_pdf()).unwrap();
+        let mut filler = FormFiller::new();
+        filler.set_text("nope", "x");
+        let out = write_form_fields_to_pdf(&doc, &filler).unwrap();
+        assert_eq!(widget_value(&out, "email").as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn non_ascii_text_is_utf16be() {
+        let doc = PdfDocument::load(&form_pdf()).unwrap();
+        let mut filler = FormFiller::new();
+        filler.set_text("email", "J\u{f6}rg");
+        let out = write_form_fields_to_pdf(&doc, &filler).unwrap();
+        let inner = out.inner.as_ref().unwrap();
+        let widget = inner
+            .objects
+            .values()
+            .filter_map(|o| o.as_dict().ok())
+            .find(|d| d.get(b"T").is_ok())
+            .unwrap();
+        let v = widget.get(b"V").unwrap().as_str().unwrap();
+        assert_eq!(&v[..2], &[0xFE, 0xFF]);
+        assert_eq!(v.len(), 2 + 2 * 4);
+    }
+}

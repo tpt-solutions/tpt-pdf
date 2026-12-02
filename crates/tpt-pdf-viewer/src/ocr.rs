@@ -132,6 +132,26 @@ mod ocr_tesseract;
 #[cfg(feature = "ocr-tesseract")]
 pub use ocr_tesseract::TesseractOcrEngine;
 
+/// The engine a viewer uses unless one is set explicitly.
+///
+/// With the `ocr-tesseract` feature this is [`TesseractOcrEngine`] (which
+/// needs the `tesseract` CLI on `PATH`); without it, [`NullOcrEngine`].
+pub fn default_ocr_engine() -> std::sync::Arc<dyn OcrEngine> {
+    #[cfg(feature = "ocr-tesseract")]
+    {
+        std::sync::Arc::new(TesseractOcrEngine::new())
+    }
+    #[cfg(not(feature = "ocr-tesseract"))]
+    {
+        std::sync::Arc::new(NullOcrEngine)
+    }
+}
+
+/// `true` when this build includes the Tesseract backend.
+pub const fn tesseract_available() -> bool {
+    cfg!(feature = "ocr-tesseract")
+}
+
 // =====================================================================
 // Engine registry + viewer integration helpers
 // =====================================================================

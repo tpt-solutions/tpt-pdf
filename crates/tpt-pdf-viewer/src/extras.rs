@@ -568,7 +568,9 @@ fn extract_page_text(extractor: &TextExtractor, doc: &PdfDocument, page_1: usize
 // =====================================================================
 
 /// What to do to each file in a batch run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Not `Copy`: [`BatchOp::BatesNumbering`] carries a prefix string.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BatchOp {
     /// Re-encode streams with Flate.
     Recompress,
@@ -578,8 +580,9 @@ pub enum BatchOp {
     Optimize,
     /// Add XMP metadata (no-op if metadata is already present).
     EnsureXmp,
-    /// Add Bates numbering to every page.
-    BatesNumbering,
+    /// Stamp Bates numbers (`prefix` + zero-padded counter starting at
+    /// `start`) on every page, via `tpt_pdf_generation::watermark::apply_bates_numbering`.
+    BatesNumbering { prefix: String, start: u64 },
 }
 
 /// Result of one file in a batch.
@@ -603,7 +606,7 @@ pub fn run_batch(folder: &Path, op: BatchOp) -> Vec<BatchEntry> {
         Err(err) => {
             out.push(BatchEntry {
                 path: folder.to_path_buf(),
-                op,
+                op: op.clone(),
                 ok: false,
                 error: Some(format!("read_dir failed: {err}")),
                 bytes_in: 0,
@@ -618,12 +621,12 @@ pub fn run_batch(folder: &Path, op: BatchOp) -> Vec<BatchEntry> {
             continue;
         }
         let bytes_in = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        let result = run_one(&path, op);
+        let result = run_one(&path, &op);
         let bytes_out = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         match result {
             Ok(()) => out.push(BatchEntry {
                 path,
-                op,
+                op: op.clone(),
                 ok: true,
                 error: None,
                 bytes_in,
@@ -631,7 +634,7 @@ pub fn run_batch(folder: &Path, op: BatchOp) -> Vec<BatchEntry> {
             }),
             Err(e) => out.push(BatchEntry {
                 path,
-                op,
+                op: op.clone(),
                 ok: false,
                 error: Some(format!("{e}")),
                 bytes_in,
@@ -642,7 +645,7 @@ pub fn run_batch(folder: &Path, op: BatchOp) -> Vec<BatchEntry> {
     out
 }
 
-fn run_one(path: &Path, op: BatchOp) -> PdfResult<()> {
+fn run_one(path: &Path, op: &BatchOp) -> PdfResult<()> {
     use flate2::Compression;
     use tpt_pdf_core::optimize;
     let bytes = std::fs::read(path).map_err(PdfError::Io)?;
@@ -667,12 +670,8 @@ fn run_one(path: &Path, op: BatchOp) -> PdfResult<()> {
         BatchOp::EnsureXmp => {
             tpt_pdf_core::set_metadata(&mut doc, &tpt_pdf_core::DocumentInfo::default())?;
         }
-        BatchOp::BatesNumbering => {
-            // Bates numbering needs a prefix / start value. This
-            // batch op is a no-op for now; the tpt-pdf-generation
-            // crate's `apply_bates_numbering` provides the full
-            // behaviour and is what embedders should call when a
-            // real Bates value is configured.
+        BatchOp::BatesNumbering { prefix, start } => {
+            tpt_pdf_generation::watermark::apply_bates_numbering(&mut doc, prefix, *start, 0.0)?;
         }
     }
     let mut out_path = path.to_path_buf();
@@ -924,7 +923,7 @@ pub fn identify_fonts(doc: &PdfDocument, page_1_indexed: usize) -> Vec<FontMatch
         Err(_) => return Vec::new(),
     };
     let mut out = Vec::new();
-    for (_name, font) in &page.resources.fonts {
+    for font in page.resources.fonts.values() {
         let base_font = Some(font.0.clone());
         let subtype = None;
         let hint = guess_standard_14(&font.0);
@@ -1228,8 +1227,11 @@ pub fn self_sign_in_viewer(doc: &PdfDocument, subject: &str) -> PdfResult<SelfSi
     signer
         .sign_with_byte_range(&mut copy)
         .map_err(|e| PdfError::Parse(format!("sign: {e}")))?;
-    let mut bytes = Vec::new();
-    copy.save(&mut bytes)?;
+    // Re-saving `copy` would change the bytes covered by /ByteRange and
+    // invalidate the signature, so use the exact bytes the signer produced.
+    let bytes = signer
+        .last_signed_pdf()
+        .ok_or_else(|| PdfError::Parse("signer produced no signed bytes".into()))?;
     Ok(SelfSignResult {
         signer_subject: subject.to_string(),
         signed_at_unix: std::time::SystemTime::now()
@@ -1238,6 +1240,15 @@ pub fn self_sign_in_viewer(doc: &PdfDocument, subject: &str) -> PdfResult<SelfSi
             .unwrap_or(0),
         doc_bytes: bytes,
     })
+}
+
+impl EditingOverlay {
+    /// Test helper: is the annotation list empty? (Doesn't check
+    /// form values.)
+    #[doc(hidden)]
+    pub fn is_empty_no_annotations(&self) -> bool {
+        self.annotations().is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -1307,7 +1318,7 @@ mod tests {
             stack.snapshot("a", &overlay);
         }
         // After pushing 10 with max 2, the stack still has 2 entries.
-        assert_eq!(stack.can_undo(), true);
+        assert!(stack.can_undo());
         stack.undo(&mut overlay);
         stack.undo(&mut overlay);
         assert!(!stack.can_undo());
@@ -1445,11 +1456,3 @@ mod tests {
     }
 }
 
-impl EditingOverlay {
-    /// Test helper: is the annotation list empty? (Doesn't check
-    /// form values.)
-    #[doc(hidden)]
-    pub fn is_empty_no_annotations(&self) -> bool {
-        self.annotations().is_empty()
-    }
-}

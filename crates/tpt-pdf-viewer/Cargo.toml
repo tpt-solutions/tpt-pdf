@@ -2,10 +2,15 @@
 name = "tpt-pdf-viewer"
 version = "0.1.0"
 edition = "2021"
-description = "GPU-accelerated PDF viewer application"
+description = "Headless PDF viewer engine, CLI and MCP server (tabs, navigation, measurement, forms, OCR hooks)"
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+rust-version.workspace = true
+documentation = "https://docs.rs/tpt-pdf-viewer"
+readme = "README.md"
+keywords = ["pdf", "viewer", "headless", "rasterizer", "mcp"]
+categories = ["command-line-utilities", "rendering"]
 
 [[bin]]
 name = "tpt-pdf-viewer"
@@ -22,26 +27,24 @@ default = []
 ocr-tesseract = []
 
 [dependencies]
-tpt-pdf-core = { path = "../tpt-pdf-core" }
-tpt-pdf-render = { path = "../tpt-pdf-render" }
-tpt-pdf-intelligence = { path = "../tpt-pdf-intelligence" }
-tpt-pdf-generation = { path = "../tpt-pdf-generation" }
-winit = "0.30"
-wgpu = "22"
+tpt-pdf-core = { path = "../tpt-pdf-core", version = "0.1.0" }
+tpt-pdf-render = { path = "../tpt-pdf-render", version = "0.1.0" }
+tpt-pdf-intelligence = { path = "../tpt-pdf-intelligence", version = "0.1.0" }
+tpt-pdf-generation = { path = "../tpt-pdf-generation", version = "0.1.0" }
 thiserror = "1"
 serde = { version = "1", features = ["derive"] }
 lopdf = "0.33"
-csv = "1"
 regex = "1"
-zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
-walkdir = "2"
 sha2 = "0.10"
 time = { version = "0.3", features = ["formatting"] }
 serde_json = "1"
 base64 = "0.22"
-image = "0.25"
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
 tempfile = "3"
 criterion = { version = "0.5", features = ["html_reports"] }
+
+[package.metadata.docs.rs]
+all-features = true

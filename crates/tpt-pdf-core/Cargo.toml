@@ -6,16 +6,20 @@ description = "PDF object model, cross-reference tables, compression, and encryp
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+rust-version.workspace = true
+documentation = "https://docs.rs/tpt-pdf-core"
+readme = "README.md"
+keywords = ["pdf", "pdf-parser", "xref", "encryption", "compression"]
+categories = ["parser-implementations", "encoding", "compression", "cryptography"]
 
 [dependencies]
 lopdf = "0.33"
 thiserror = "1"
 serde = { version = "1", features = ["derive"] }
 flate2 = { version = "1", default-features = false, features = ["miniz_oxide"] }
-base64 = "0.22"
 aes = "0.8"
 md-5 = "0.10"
-rc4 = "0.2"
+sha2 = "0.10"
 regex = "1"
 
 [dev-dependencies]

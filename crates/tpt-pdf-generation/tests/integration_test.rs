@@ -112,30 +112,79 @@ fn table_rejects_width_mismatch() {
     assert!(res.is_err(), "expected error on column widths mismatch");
 }
 
+/// A real TrueType font from the host system, or `None` (tests then skip).
+fn system_font() -> Option<Vec<u8>> {
+    [
+        "C:\\Windows\\Fonts\\arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    ]
+    .iter()
+    .find_map(|p| std::fs::read(p).ok())
+}
+
 #[test]
-fn embedder_parses_minimal_ttf() {
+fn embedder_rejects_malformed_fixture_font() {
+    // MINIMAL_TTF_BYTES is a truncated table directory, not a usable font.
     let embedder = FontEmbedder::new();
-    let font_info = embedder
-        .parse_ttf(MINIMAL_TTF_BYTES)
-        .expect("parse minimal TTF");
+    assert!(embedder.parse_ttf(MINIMAL_TTF_BYTES).is_err());
+}
+
+#[test]
+fn embedder_parses_system_font() {
+    let Some(font) = system_font() else {
+        eprintln!("skipping: no system TrueType font");
+        return;
+    };
+    let embedder = FontEmbedder::new();
+    let font_info = embedder.parse_ttf(&font).expect("parse system TTF");
     assert!(font_info.glyph_count > 0);
     assert!(font_info.units_per_em > 0);
 }
 
 #[test]
 fn embedder_subset_returns_bytes() {
+    let Some(font) = system_font() else {
+        eprintln!("skipping: no system TrueType font");
+        return;
+    };
     let embedder = FontEmbedder::new();
-    let subset = embedder
-        .subset_ttf(MINIMAL_TTF_BYTES, &std::collections::HashSet::new())
-        .expect("subset");
+    let used: std::collections::HashSet<u32> = "Hello".chars().map(|c| c as u32).collect();
+    let subset = embedder.subset_ttf(&font, &used).expect("subset");
     assert!(!subset.is_empty());
+    assert!(subset.len() < font.len());
 }
 
 #[test]
-fn embed_ttf_returns_basename() {
+fn embed_ttf_writes_font_objects_into_document() {
+    let Some(font) = system_font() else {
+        eprintln!("skipping: no system TrueType font");
+        return;
+    };
     let embedder = FontEmbedder::new();
-    let name = embedder.embed_ttf(MINIMAL_TTF_BYTES, false).expect("embed");
-    assert!(!name.is_empty());
+    let mut doc = lopdf::Document::with_version("1.7");
+    let mut next_id = 1u32;
+    let used = std::collections::HashSet::new();
+    let handle = embedder
+        .embed_ttf(&mut doc, &mut next_id, &font, &used, false)
+        .expect("embed");
+    assert!(!handle.base_font.is_empty());
+    assert!(doc.objects.contains_key(&handle.font), "font object was not written");
+    // Font dict, FontDescriptor, ToUnicode CMap and FontFile2 stream: four ids.
+    assert_eq!(next_id, 5);
+}
+
+#[test]
+fn embed_type1_rejects_input_without_eexec() {
+    // A Type 1 header alone has no eexec section, so no font objects are written.
+    let embedder = FontEmbedder::new();
+    let mut doc = lopdf::Document::with_version("1.7");
+    let mut next_id = 1u32;
+    let err = embedder
+        .embed_type1(&mut doc, &mut next_id, b"%!PS-AdobeFont-1.0: Test")
+        .expect_err("type1 must not succeed without an eexec section");
+    assert!(matches!(err, tpt_pdf_generation::PdfError::Parse(_)));
+    assert_eq!(next_id, 1, "no objects should be allocated on failure");
 }
 
 #[test]
@@ -242,7 +291,7 @@ fn embed_ttf_into_pdf_via_type0() {
     let mut found_type0 = false;
     let mut found_fontfile = false;
     let mut found_tounicode = false;
-    for (_id, obj) in inner.objects.iter() {
+    for obj in inner.objects.values() {
         if let Object::Dictionary(d) = obj {
             if let Ok(sub) = d.get(b"Subtype") {
                 if let Ok(name) = sub.as_name() {
@@ -329,7 +378,7 @@ fn pdf_a_make_compliant_sets_pdfaid() {
     // Find the metadata stream and confirm it has the pdfaid XMP identifier.
     let mut found_pdfaid_part = false;
     let mut found_pdfaid_conformance = false;
-    for (_id, obj) in inner.objects.iter() {
+    for obj in inner.objects.values() {
         if let Object::Stream(s) = obj {
             if let Ok(name) = s.dict.get(b"Subtype") {
                 if let Ok(name) = name.as_name() {
@@ -399,7 +448,7 @@ fn pdf_ua_make_accessible_adds_markinfo_and_pdfuaid() {
     let inner = doc.inner.as_ref().expect("inner");
     let mut found_markinfo = false;
     let mut found_pdfuaid = false;
-    for (_id, obj) in inner.objects.iter() {
+    for obj in inner.objects.values() {
         if let Object::Dictionary(d) = obj {
             if d.has(b"MarkInfo") {
                 found_markinfo = true;
@@ -408,11 +457,10 @@ fn pdf_ua_make_accessible_adds_markinfo_and_pdfuaid() {
         if let Object::Stream(s) = obj {
             if let Ok(name) = s.dict.get(b"Subtype") {
                 if let Ok(name) = name.as_name() {
-                    if name == b"XML" {
-                        if String::from_utf8_lossy(&s.content).contains("pdfuaid:part") {
+                    if name == b"XML"
+                        && String::from_utf8_lossy(&s.content).contains("pdfuaid:part") {
                             found_pdfuaid = true;
                         }
-                    }
                 }
             }
         }
@@ -436,7 +484,7 @@ fn sign_with_byte_range_injects_signature() {
     let mut found_sig = false;
     let mut found_byterange = false;
     let mut found_contents = false;
-    for (_id, obj) in inner.objects.iter() {
+    for obj in inner.objects.values() {
         if let Object::Dictionary(d) = obj {
             if let Ok(Object::Name(t)) = d.get(b"Type") {
                 if t == b"Sig" {
@@ -527,7 +575,7 @@ fn pdf_a_make_compliant_creates_minimal_srgb_icc_stream() {
         .expect("make_compliant");
     let inner = doc.inner.as_ref().expect("inner");
     let mut found_icc = false;
-    for (_id, obj) in inner.objects.iter() {
+    for obj in inner.objects.values() {
         if let Object::Stream(s) = obj {
             if s.dict.has(b"N") {
                 assert!(s.content.len() >= 128, "ICC stream should be at least 128 bytes");

@@ -1,9 +1,9 @@
-//! Minimal CLI entry point for the `tpt-pdf-viewer` binary.
+//! Minimal headless CLI entry point for the `tpt-pdf-viewer` binary.
 //!
-//! Reads a PDF path from argv, loads it, renders page 1 to a bitmap,
-//! and writes the result to stdout / a PNG path. The full winit/wgpu
-//! event loop is layered in once the MVP tests pass on every supported
-//! platform.
+//! Usage: `tpt-pdf-viewer <input.pdf> [output.png]`. Loads the PDF,
+//! renders page 1, and writes it to `output.png` when a path is given.
+//! There is no window or event loop: `PdfViewer::run` is a no-op, and an
+//! embedder with its own window drives the viewer through the library API.
 
 use std::path::PathBuf;
 

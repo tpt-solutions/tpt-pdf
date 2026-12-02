@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use tpt_pdf_intelligence::content_stream::{ShadingRef, XObjectRef};
+use tpt_pdf_intelligence::content_stream::ShadingRef;
 
 use crate::color::{Color, ColorSpace};
 use crate::executor::Matrix;
@@ -508,15 +508,4 @@ fn shading_bbox(
     } else {
         None
     }
-}
-
-#[allow(dead_code)]
-pub fn paint_pattern_by_ref(
-    _doc: &Document,
-    _resources_dict: Option<&lopdf::Dictionary>,
-    _pattern: &XObjectRef,
-    _cache: &mut PatternCache,
-    _target: &mut impl RenderTarget,
-    _ctm: &Matrix,
-) {
 }

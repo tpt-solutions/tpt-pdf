@@ -110,7 +110,7 @@ struct PageCacheInner {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct CacheKey {
+pub struct CacheKey {
     page: usize,
     /// dpi as integer hundredths to bucket near-identical zoom levels together
     dpi_q: u32,

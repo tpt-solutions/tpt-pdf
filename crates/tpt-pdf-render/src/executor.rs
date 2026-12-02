@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use tpt_pdf_intelligence::content_stream::PdfOperator;
+use tpt_pdf_intelligence::content_stream::{PdfOperator, PropertyList};
 
 use crate::color::{Color, ColorSpace};
 use crate::font::{Font, FontRenderer, HintingMode, SubpixelMode};
@@ -247,6 +247,16 @@ pub struct OperatorExecutor {
     /// data per glyph, so these settings are applied at construction.
     pub hinting: HintingMode,
     pub subpixel: SubpixelMode,
+    /// Non-fatal problems hit while executing (for example an image that
+    /// could not be decoded, which is drawn as a grey placeholder instead).
+    /// Callers can inspect this after `execute` to report degraded output.
+    pub warnings: Vec<String>,
+    /// Open marked-content sequences; `true` marks an optional-content block
+    /// whose layer is off. `hidden_marks` counts the `true` entries.
+    marked_content: Vec<bool>,
+    hidden_marks: usize,
+    /// Default optional-content configuration, loaded on the first `/OC` block.
+    optional_content: Option<crate::optional_content::OptionalContent>,
 }
 
 const MAX_XOBJECT_DEPTH: u32 = 12;
@@ -261,6 +271,10 @@ impl OperatorExecutor {
             type0: HashMap::new(),
             hinting: HintingMode::None,
             subpixel: SubpixelMode::None,
+            warnings: Vec::new(),
+            marked_content: Vec::new(),
+            hidden_marks: 0,
+            optional_content: None,
         }
     }
 
@@ -510,25 +524,123 @@ impl OperatorExecutor {
             // draw it through the CTM. Inline images and marked content are
             // not yet supported.
             Shade(s) => {
-                crate::shading::paint_shading_by_ref(
-                    resources.doc,
-                    resources.dict,
-                    s,
-                    target,
-                    &self.state.ctm,
-                );
+                if !self.painting_suppressed() {
+                    crate::shading::paint_shading_by_ref(
+                        resources.doc,
+                        resources.dict,
+                        s,
+                        target,
+                        &self.state.ctm,
+                    );
+                }
             }
-            BeginInlineImage
-            | InlineImageData(_)
-            | EndInlineImage
-            | BeginMarkedContent(_)
-            | BeginMarkedContentWithProperties(_, _)
-            | EndMarkedContent => {}
+            BeginInlineImage | InlineImageData(_) | EndInlineImage => {}
+            BeginMarkedContent(_) => self.push_marked_content(false),
+            BeginMarkedContentWithProperties(tag, props) => {
+                let hidden = match props {
+                    PropertyList::Name(name) if tag.0 == "OC" => {
+                        self.oc_block_hidden(name, resources)
+                    }
+                    _ => false,
+                };
+                self.push_marked_content(hidden);
+            }
+            EndMarkedContent => self.pop_marked_content(),
             DrawXObject(xobject_ref) => {
                 self.draw_xobject(&xobject_ref.0, resources, target, depth)?
             }
         }
         Ok(())
+    }
+
+    /// True while inside an optional-content block whose layer is off. State
+    /// operators still run in such blocks; only painting is skipped.
+    fn painting_suppressed(&self) -> bool {
+        self.hidden_marks > 0
+    }
+
+    fn push_marked_content(&mut self, hidden: bool) {
+        self.marked_content.push(hidden);
+        if hidden {
+            self.hidden_marks += 1;
+        }
+    }
+
+    fn pop_marked_content(&mut self) {
+        if self.marked_content.pop() == Some(true) {
+            self.hidden_marks -= 1;
+        }
+    }
+
+    /// Resolves an `/OC /name` operand through the current resources and
+    /// reports whether the group it names is off.
+    fn oc_block_hidden(&mut self, name: &str, resources: &RenderResources) -> bool {
+        let Some(id) =
+            crate::optional_content::properties_ref(resources.doc, resources.dict, name)
+        else {
+            return false;
+        };
+        let config = self
+            .optional_content
+            .get_or_insert_with(|| crate::optional_content::OptionalContent::load(resources.doc));
+        !config.is_visible(resources.doc, id)
+    }
+
+    /// Decodes an image and paints it through the CTM; decode failures are
+    /// drawn as placeholders.
+    fn draw_decoded_image(
+        &mut self,
+        format: crate::image::ImageFormat,
+        params: &crate::image::ImageParams,
+        data: &[u8],
+        target: &mut impl RenderTarget,
+    ) {
+        if self.painting_suppressed() {
+            return;
+        }
+        let decoder = crate::image::ImageDecoder;
+        match decoder.decode(data, format, params) {
+            Ok(image) => target.draw_image(&image, &self.state.ctm, self.fill_paint_options()),
+            Err(err) => self.draw_image_placeholder(&err.to_string(), target),
+        }
+    }
+
+    /// Draws an inline image (`BI ... ID ... EI`) with the current CTM.
+    pub(crate) fn execute_inline_image(
+        &mut self,
+        stream: &lopdf::Stream,
+        target: &mut impl RenderTarget,
+    ) {
+        match image_from_stream(stream) {
+            Some(XObjectData::Image { format, params, data }) => {
+                self.draw_decoded_image(format, &params, &data, target)
+            }
+            _ => self.draw_image_placeholder("inline image could not be decoded", target),
+        }
+    }
+
+    /// Records a decode failure and paints the image's unit square in mid-grey
+    /// so the layout stays visible instead of silently disappearing.
+    fn draw_image_placeholder(&mut self, reason: &str, target: &mut impl RenderTarget) {
+        if self.painting_suppressed() {
+            return;
+        }
+        self.warnings.push(format!("image not drawn: {reason}"));
+        let ctm = self.state.ctm;
+        let mut path = Path::default();
+        for (i, (x, y)) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let (dx, dy) = ctm.apply(x, y);
+            path.segments.push(if i == 0 {
+                PathSegment::MoveTo(dx as f32, dy as f32)
+            } else {
+                PathSegment::LineTo(dx as f32, dy as f32)
+            });
+        }
+        path.segments.push(PathSegment::Close);
+        target.fill_path(&path, Color::gray(0.75), self.fill_paint_options());
     }
 
     fn move_to(&mut self, x: f64, y: f64) {
@@ -587,7 +699,7 @@ impl OperatorExecutor {
     }
 
     fn paint_fill(&mut self, target: &mut impl RenderTarget, even_odd: bool) {
-        if !self.context.current_path.is_empty() {
+        if !self.context.current_path.is_empty() && !self.painting_suppressed() {
             let mut opts = self.fill_paint_options();
             opts.even_odd = even_odd;
             target.fill_path(&self.context.current_path, self.state.fill_color, opts);
@@ -595,7 +707,7 @@ impl OperatorExecutor {
     }
 
     fn paint_stroke(&mut self, target: &mut impl RenderTarget) {
-        if !self.context.current_path.is_empty() {
+        if !self.context.current_path.is_empty() && !self.painting_suppressed() {
             // Line width is specified in user space; approximate its device-space
             // scale via the CTM's average axis scale (ignores skew/rotation magnitude
             // changes, adequate for basic, non-skewed page content).
@@ -739,7 +851,8 @@ impl OperatorExecutor {
                 .with_hinting(self.hinting)
                 .with_subpixel(self.subpixel)
         });
-        let visible = self.state.text_rendering_mode != TextRenderingMode::Invisible;
+        let visible = self.state.text_rendering_mode != TextRenderingMode::Invisible
+            && !self.painting_suppressed();
         let th = self.state.horizontal_scaling / 100.0;
 
         // Text bytes are decoded as Latin-1/UTF-8 best-effort; simple (single-byte)
@@ -811,14 +924,15 @@ impl OperatorExecutor {
         resolver: &crate::cidfont::Type0Resolver,
         target: &mut impl RenderTarget,
     ) -> crate::PdfResult<()> {
-        let visible = self.state.text_rendering_mode != TextRenderingMode::Invisible;
+        let visible = self.state.text_rendering_mode != TextRenderingMode::Invisible
+            && !self.painting_suppressed();
         let th = self.state.horizontal_scaling / 100.0;
         let upm: f64 = 1000.0; // CFF charstring programs use 1000 upem by convention
         let color = match self.state.text_rendering_mode {
             TextRenderingMode::Stroke => self.state.stroke_color,
             _ => self.state.fill_color,
         };
-        for pair in bytes.chunks_exact(2) {
+        for pair in bytes.as_chunks::<2>().0.iter() {
             let text_params = Matrix {
                 a: self.state.font_size * th,
                 b: 0.0,
@@ -904,6 +1018,9 @@ impl OperatorExecutor {
         target: &mut impl RenderTarget,
         depth: u32,
     ) -> crate::PdfResult<()> {
+        if self.painting_suppressed() {
+            return Ok(());
+        }
         let Some(dict) = resources.dict else {
             return Ok(());
         };
@@ -915,12 +1032,9 @@ impl OperatorExecutor {
                 format,
                 params,
                 data,
-            } => {
-                let decoder = crate::image::ImageDecoder;
-                match decoder.decode(&data, format, &params) {
-                    Ok(image) => target.draw_image(&image, &self.state.ctm, self.fill_paint_options()),
-                    Err(_) => { /* unsupported image encoding for this phase; skip */ }
-                }
+            } => self.draw_decoded_image(format, &params, &data, target),
+            XObjectData::Undecodable => {
+                self.draw_image_placeholder("image dictionary or data is invalid", target)
             }
             XObjectData::Form {
                 content,
@@ -942,6 +1056,113 @@ impl OperatorExecutor {
             }
         }
         Ok(())
+    }
+}
+
+/// Builds the decodable description of an image stream (XObject or inline).
+/// Codec filters (DCT, JPX, JBIG2, CCITT) are left encoded and handed to the
+/// image decoder with their parameters; any other filters are decoded here.
+/// Returns `None` when the dictionary lacks dimensions or the data cannot be
+/// decoded, so the caller can draw a placeholder.
+pub(crate) fn image_from_stream(stream: &lopdf::Stream) -> Option<XObjectData> {
+    let dict = &stream.dict;
+    let width = dict.get(b"Width").ok()?.as_i64().ok()? as u32;
+    let height = dict.get(b"Height").ok()?.as_i64().ok()? as u32;
+    let bpc = dict
+        .get(b"BitsPerComponent")
+        .ok()
+        .and_then(|o| o.as_i64().ok())
+        .unwrap_or(8) as u8;
+    let filters = filter_names(dict);
+    let parms_for = |i: usize| codec_parms(dict, i);
+    let codec_index = filters.len().checked_sub(1);
+    let codec = codec_index.map(|i| filters[i].as_slice());
+    let parms = codec_index.and_then(parms_for);
+    let parm_bool = |key: &[u8]| {
+        parms
+            .and_then(|d| d.get(key).ok())
+            .and_then(|o| o.as_bool().ok())
+    };
+    let parm_int = |key: &[u8], default: i64| {
+        parms
+            .and_then(|d| d.get(key).ok())
+            .and_then(|o| o.as_i64().ok())
+            .unwrap_or(default)
+    };
+    let base_params = |color_space: ColorSpace, bits: u8| crate::image::ImageParams {
+        width,
+        height,
+        bits_per_component: bits,
+        color_space,
+        black_is_one: false,
+        ccitt_group_4: false,
+    };
+    // Bytes that precede the codec filter (if any) must still be decoded.
+    let pre_codec = |raw: &[u8]| -> Option<Vec<u8>> {
+        match codec_index {
+            Some(i) => crate::inline_image::decode_filter_chain(&filters[..i], &parms_for, raw),
+            None => Some(raw.to_vec()),
+        }
+    };
+    let codec_format = match codec {
+        Some(b"DCTDecode") => Some((crate::image::ImageFormat::Jpeg, base_params(ColorSpace::DeviceRGB, 8))),
+        Some(b"JPXDecode") => Some((crate::image::ImageFormat::Jpeg2000, base_params(ColorSpace::DeviceRGB, 8))),
+        Some(b"JBIG2Decode") => Some((crate::image::ImageFormat::Jbig2, base_params(ColorSpace::DeviceGray, 1))),
+        Some(b"CCITTFaxDecode") => {
+            let mut params = base_params(ColorSpace::DeviceGray, 1);
+            // K < 0 is pure Group 4; K = 0 is Group 3 1-D. Mixed 1-D/2-D
+            // Group 3 (K > 0) is decoded as 1-D, the common case in practice.
+            params.ccitt_group_4 = parm_int(b"K", 0) < 0;
+            params.black_is_one = parm_bool(b"BlackIs1").unwrap_or(false);
+            Some((crate::image::ImageFormat::CcittFax, params))
+        }
+        _ => None,
+    };
+    if let Some((format, params)) = codec_format {
+        let data = pre_codec(&stream.content)?;
+        return Some(XObjectData::Image { format, params, data });
+    }
+    let cs_name = dict
+        .get(b"ColorSpace")
+        .ok()
+        .and_then(|o| o.as_name().ok())
+        .and_then(|n| std::str::from_utf8(n).ok())
+        .and_then(ColorSpace::from_name)
+        .unwrap_or(ColorSpace::DeviceGray);
+    let data = crate::inline_image::decode_filter_chain(&filters, &parms_for, &stream.content)?;
+    Some(XObjectData::Image {
+        format: crate::image::ImageFormat::Raw,
+        params: crate::image::ImageParams {
+            width,
+            height,
+            bits_per_component: bpc,
+            color_space: cs_name,
+            black_is_one: false,
+            ccitt_group_4: false,
+        },
+        data,
+    })
+}
+
+/// Filter names from a stream dictionary, in application order.
+fn filter_names(dict: &lopdf::Dictionary) -> Vec<Vec<u8>> {
+    match dict.get(b"Filter").ok() {
+        Some(lopdf::Object::Name(n)) => vec![n.clone()],
+        Some(lopdf::Object::Array(arr)) => arr
+            .iter()
+            .filter_map(|o| o.as_name().ok().map(|n| n.to_vec()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `DecodeParms` entry for the filter at `index` (a dictionary, or an array
+/// parallel to `Filter`).
+fn codec_parms(dict: &lopdf::Dictionary, index: usize) -> Option<&lopdf::Dictionary> {
+    match dict.get(b"DecodeParms").ok()? {
+        lopdf::Object::Dictionary(d) => (index == 0).then_some(d),
+        lopdf::Object::Array(arr) => arr.get(index).and_then(|o| o.as_dict().ok()),
+        _ => None,
     }
 }
 
@@ -1029,7 +1250,10 @@ fn resolve_font_program(
     Some((kind, bytes))
 }
 
-enum XObjectData {
+pub(crate) enum XObjectData {
+    /// An image whose dictionary or data could not be interpreted; drawn as a
+    /// placeholder.
+    Undecodable,
     Image {
         format: crate::image::ImageFormat,
         params: crate::image::ImageParams,
@@ -1060,55 +1284,7 @@ fn resolve_xobject(
         .and_then(|o| o.as_name().ok())?;
 
     if subtype == b"Image" {
-        let width = stream.dict.get(b"Width").ok()?.as_i64().ok()? as u32;
-        let height = stream.dict.get(b"Height").ok()?.as_i64().ok()? as u32;
-        let bpc = stream
-            .dict
-            .get(b"BitsPerComponent")
-            .ok()
-            .and_then(|o| o.as_i64().ok())
-            .unwrap_or(8) as u8;
-        let filter_is_dct = matches!(
-            stream.dict.get(b"Filter").ok(),
-            Some(lopdf::Object::Name(n)) if n.as_slice() == b"DCTDecode"
-        );
-        if filter_is_dct {
-            return Some(XObjectData::Image {
-                format: crate::image::ImageFormat::Jpeg,
-                params: crate::image::ImageParams {
-                    width,
-                    height,
-                    bits_per_component: 8,
-                    color_space: ColorSpace::DeviceRGB,
-                    black_is_one: false,
-                    ccitt_group_4: false,
-                },
-                data: stream.content.clone(),
-            });
-        }
-        let cs_name = stream
-            .dict
-            .get(b"ColorSpace")
-            .ok()
-            .and_then(|o| o.as_name().ok())
-            .and_then(|n| std::str::from_utf8(n).ok())
-            .and_then(ColorSpace::from_name)
-            .unwrap_or(ColorSpace::DeviceGray);
-        let content = stream
-            .decompressed_content()
-            .unwrap_or_else(|_| stream.content.clone());
-        return Some(XObjectData::Image {
-            format: crate::image::ImageFormat::Raw,
-            params: crate::image::ImageParams {
-                width,
-                height,
-                bits_per_component: bpc,
-                color_space: cs_name,
-                black_is_one: false,
-                ccitt_group_4: false,
-            },
-            data: content,
-        });
+        return Some(image_from_stream(stream).unwrap_or(XObjectData::Undecodable));
     }
 
     if subtype == b"Form" {

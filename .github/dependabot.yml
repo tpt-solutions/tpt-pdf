@@ -1,0 +1,22 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      rust-minor-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /crates/tpt-pdf-bindings/node
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /crates/tpt-pdf-bindings/python
+    schedule:
+      interval: weekly

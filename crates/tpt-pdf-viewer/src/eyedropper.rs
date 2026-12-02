@@ -58,25 +58,15 @@ pub struct ColorSample {
 }
 
 impl ColorSample {
-    /// Naive CMYK equivalent of the sRGB pixel. This is the
-    /// standard "rgb to cmyk" inversion used by the rest of the
-    /// codebase (see `tpt_pdf_render::color::rgb_to_cmyk`); it's a
-    /// *display preview*, not a colour-managed conversion. Embedders
-    /// needing ICC-aware CMYK should feed the float RGB through a
-    /// real conversion pipeline.
+    /// Naive CMYK equivalent of the sRGB pixel, computed by
+    /// [`tpt_pdf_render::color::rgb_to_cmyk`] (`K = 1 - max(R, G, B)`).
+    /// It is a *display preview*, not a colour-managed conversion.
+    /// Embedders needing ICC-aware CMYK should feed the float RGB through
+    /// a real conversion pipeline.
     pub fn naive_cmyk(&self) -> [f32; 4] {
         let [r, g, b, _] = self.pixel.to_floats();
-        let k = 1.0 - r.max(g).max(b);
-        if k >= 1.0 {
-            return [0.0, 0.0, 0.0, 1.0];
-        }
-        let denom = 1.0 - k;
-        [
-            (1.0 - r - k) / denom,
-            (1.0 - g - k) / denom,
-            (1.0 - b - k) / denom,
-            k,
-        ]
+        let [c, m, y, k] = tpt_pdf_render::color::rgb_to_cmyk(r as f64, g as f64, b as f64);
+        [c as f32, m as f32, y as f32, k as f32]
     }
 }
 

@@ -18,13 +18,20 @@ builds on top of:
   FontFile2 / ToUnicode hierarchy via `add_embedded_ttf` + `FontProgram`. The
   same subsetter used by `tpt-pdf-intelligence` drives the byte-level TTF
   rebuild, so output PDFs stay small.
-* **Digital signatures** — `DigitalSigner::self_signed` issues a self-signed
-  ECDSA-P256 certificate via `rcgen` and signs with `ecdsa` over SHA-256.
-  `sign_with_byte_range` produces a real PDF digital signature: it injects a
-  `Sig` dictionary under the catalog's `/AcroForm` with a `/ByteRange [a b c d]`
-  and `/Contents <hex>` placeholder, computes SHA-256 over the bytes outside
-  `/Contents`, and patches the file with the actual CMS signature — a valid
-  ISO 32000-1 §12.8 signature.
+  `FontEmbedder::embed_type1` embeds PFB/PFA Type 1 programs as a simple
+  `Type1` font with a `FontFile` stream (Length1/2/3), `/Widths` from the
+  charstring `hsbw` advances, and an ASCII `ToUnicode` CMap. It does not read
+  glyph outlines or validate the font. FontDescriptor metrics for TrueType
+  come from the head/hhea/OS2/post tables; StemV is a weight-based estimate.
+  Base-14 text width estimates use AFM tables for Helvetica, Times-Roman and
+  Courier.
+* **Digital signatures** — `DigitalSigner::self_signed` builds a self-signed
+  ECDSA-P256 X.509 certificate in DER (no `rcgen`). `sign_with_byte_range`
+  writes a detached CMS `SignedData` (signedAttrs with contentType,
+  signingTime and messageDigest; sid as IssuerAndSerialNumber; SHA-256;
+  ecdsa-with-SHA256) into an ISO 32000-1 §12.8 `Sig` field. The file bytes
+  are returned by `last_signed_pdf()`. `verify_bytes(pdf_bytes, doc)` checks
+  the digest and the ECDSA signature. It does not validate a trust chain.
 * **PDF/A + PDF/UA** — `PdfAValidator::make_compliant` injects XMP metadata
   with `pdfaid:part` / `pdfaid:conformance`. `PdfUAValidator::make_accessible`
   adds `MarkInfo /Marked true` and `pdfuaid:part` to the XMP packet.

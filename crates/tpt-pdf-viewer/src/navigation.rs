@@ -2,8 +2,8 @@
 //! thumbnail rendering.
 //!
 //! These are deliberately small, framework-agnostic controllers. The
-//! UI layer (winit event loop, sidebar renderer, etc.) is layered on
-//! top in 10.2+ follow-ups.
+//! crate does not include a UI layer; an embedder's sidebar or toolbar
+//! calls these types directly.
 
 use std::collections::VecDeque;
 
@@ -128,7 +128,7 @@ fn action_target(inner: &lopdf::Document, obj: lopdf::Object) -> Option<LinkTarg
     match action_name.as_slice() {
         b"URI" => dict.get(b"URI").ok().and_then(|o| match o {
             lopdf::Object::String(bytes, _) => Some(LinkTarget::External(
-                String::from_utf8_lossy(&bytes).into_owned(),
+                String::from_utf8_lossy(bytes).into_owned(),
             )),
             _ => None,
         }),
@@ -138,11 +138,11 @@ fn action_target(inner: &lopdf::Document, obj: lopdf::Object) -> Option<LinkTarg
             .and_then(|o| resolve_dest(inner, o.clone())),
         b"Launch" | b"FileSpec" => dict.get(b"F").ok().and_then(|o| match o {
             lopdf::Object::String(bytes, _) => Some(LinkTarget::File(
-                String::from_utf8_lossy(&bytes).into_owned(),
+                String::from_utf8_lossy(bytes).into_owned(),
             )),
             lopdf::Object::Dictionary(d) => d.get(b"F").ok().and_then(|inner| match inner {
                 lopdf::Object::String(bytes, _) => Some(LinkTarget::File(
-                    String::from_utf8_lossy(&bytes).into_owned(),
+                    String::from_utf8_lossy(bytes).into_owned(),
                 )),
                 _ => None,
             }),

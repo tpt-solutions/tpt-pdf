@@ -1,0 +1,59 @@
+name: Python wheels
+
+# Builds platform wheels for crates/tpt-pdf-bindings/python with cibuildwheel.
+# Each runner first builds the C ABI cdylib natively and copies it into the
+# package directory (tpt_pdf/), so the wheel bundles the library. The
+# `[tool.setuptools.package-data]` entry in pyproject.toml ships it, and the
+# loader in tpt_pdf/__init__.py finds it next to the package.
+#
+# Not validated on a real runner yet. Known gaps:
+#   - Linux and Windows repair steps are disabled, so the wheels are tagged
+#     linux_x86_64 / win_amd64 rather than manylinux / delvewheel-repaired.
+#     PyPI will not accept linux_x86_64 wheels; attach them to GitHub releases.
+#   - Only the host architecture is built (arm64 on macOS).
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    name: wheels (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            lib: libtpt_pdf_capi.so
+          - os: windows-latest
+            lib: tpt_pdf_capi.dll
+          - os: macos-14
+            lib: libtpt_pdf_capi.dylib
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92
+      - uses: Swatinem/rust-cache@v2
+      - name: Build C ABI library and bundle it into the package
+        shell: bash
+        run: |
+          cargo build -p tpt-pdf-capi --release
+          cp "target/release/${{ matrix.lib }}" crates/tpt-pdf-bindings/python/tpt_pdf/
+      - uses: pypa/cibuildwheel@v2.23.0
+        with:
+          package-dir: crates/tpt-pdf-bindings/python
+        env:
+          CIBW_SKIP: "*-musllinux* *-win32 *-manylinux_i686 pp*"
+          CIBW_ARCHS_MACOS: "arm64"
+          CIBW_REPAIR_WHEEL_COMMAND_LINUX: ""
+          CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: ""
+          CIBW_TEST_COMMAND: "python -c \"import tpt_pdf; print(tpt_pdf.version())\""
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.os }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error

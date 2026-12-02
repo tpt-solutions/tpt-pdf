@@ -49,7 +49,7 @@ func LoadBytes(data []byte) (*Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := callPtr2(fn, unsafe.Pointer(&data[0]), unsafe.Pointer(uintptr(len(data))))
+	h := callPtr2(fn, unsafe.Pointer(&data[0]), wordPtr(uintptr(len(data))))
 	if h == nil {
 		return nil, fmt.Errorf("tptpdf: load failed: %s", LastError())
 	}
@@ -121,7 +121,7 @@ func (d *Document) Save() ([]byte, error) {
 	defer func() {
 		f, _ := lookupSymbol("tpt_pdf_buffer_free")
 		if f != nil {
-			callVoid2(f, h, unsafe.Pointer(outLen))
+			callVoid2(f, h, wordPtr(outLen))
 		}
 	}()
 	return goBytes(h, int(outLen)), nil
@@ -237,7 +237,7 @@ func (p *PageBuilder) AddText(text string, x, y, fontSize float64, r, g, b float
 	}
 	cs, free := cstr(text)
 	defer free()
-	rc := callI328(fn, p.handle, unsafe.Pointer(cs), unsafe.Pointer(uintptr(len(text))),
+	rc := callI328(fn, p.handle, unsafe.Pointer(cs), wordPtr(uintptr(len(text))),
 		fontSize, float64(r), float64(g), float64(b), x, y)
 	if ErrorCode(rc) != ErrOk {
 		return fmt.Errorf("tptpdf: add_text failed: %s", LastError())
@@ -281,9 +281,9 @@ func (b *DocumentBuilder) AddPage(page *PageBuilder) error {
 	return nil
 }
 
-// Build seals the builder into a finished document. The builder is
-// freed automatically on success; on failure the caller can still
-// call Close to drop the partial state.
+// Build seals the builder into a finished document. The native build
+// always consumes the builder, on success and on failure, so the
+// handle is cleared before the result is checked; Close is then a no-op.
 func (b *DocumentBuilder) Build() (*Document, error) {
 	if b == nil || b.handle == nil {
 		return nil, errors.New("tptpdf: builder is closed")
@@ -293,10 +293,10 @@ func (b *DocumentBuilder) Build() (*Document, error) {
 		return nil, err
 	}
 	h := callPtr1(fn, b.handle)
+	b.handle = nil
 	if h == nil {
 		return nil, fmt.Errorf("tptpdf: build failed: %s", LastError())
 	}
-	b.handle = nil
 	return &Document{handle: h}, nil
 }
 

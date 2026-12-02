@@ -1,10 +1,11 @@
-//! `tpt-pdf-viewer` — framework-agnostic building blocks for the
-//! tpt-pdf desktop viewer, plus the `bin/tpt-pdf-viewer` binary
-//! that drives the winit event loop.
+//! `tpt-pdf-viewer` — framework-agnostic, headless building blocks for a
+//! PDF viewer. The crate has no window, GPU surface or event loop: an
+//! embedder owns the window and drives [`PdfViewer`] through its API. The
+//! `tpt-pdf-viewer` binary only renders page 1 to a PNG.
 //!
 // Phase 10.0–10.4 surface:
-// - [`PdfViewer`] / [`GpuRenderer`] — the MVP event loop (Phase 10.1)
-//   plus the wgpu rendering scaffolding it builds on.
+// - [`PdfViewer`] / [`GpuRenderer`] — the headless viewer controller
+//   (Phase 10.1) and a software bitmap adapter.
 // - [`render_pipeline`] — `RenderPool`, `PageCache`, `Prefetcher`,
 //   `TileGrid` for background rendering, bounded cache, prefetch, and
 //!   high-zoom tiling (Phase 10.4).
@@ -40,6 +41,7 @@ pub use app::{DisplayMode, GpuRenderer, PdfViewer, RenderTargetSize, ViewerError
 pub use compliance_report::{run_compliance_report, ComplianceReport};
 pub use editing::{
     build_accessible_summary, character_index, fill_form, form_tab_order, handle_file_drop,
+    write_form_fields_to_pdf,
     handle_file_drops, select_text_on_page, AccessibleHeading, AccessibleSummary, CharacterHit,
     CommentReply, EditingOverlay, FileDropEvent, FileDropOutcome, FormFiller, FormValue, InkStroke,
     OverlayAnnotation, PresentationMode, PresentationState, Rect, Rgb,
@@ -57,15 +59,18 @@ pub use fixtures::{
     vector_heavy, FIXTURE_NAMES,
 };
 pub use measurement::{
-    format_area, format_length, to_geojson, Calibration, GeoJsonFeature, GeoJsonFeatureCollection,
-    GeoJsonGeometry, GeoJsonProperties, GeoJsonValue, Measurement, MeasurementController,
-    MeasurementDraft, MeasurementKind, MeasurementSet, Unit,
+    format_area, format_length, to_geojson, Calibration, ClosedPathReading, GeoJsonFeature,
+    GeoJsonFeatureCollection, GeoJsonGeometry, GeoJsonProperties, GeoJsonValue, GeometryClick,
+    Measurement, MeasurementController, MeasurementDraft, MeasurementKind, MeasurementSet, Unit,
 };
 pub use navigation::{
     all_links, links_on_page, thumbnail_for_page, thumbnails, History, HistoryEntry, LinkTarget,
     PageLink, Thumbnail,
 };
-pub use ocr::{ocr_page, NullOcrEngine, OcrEngine, OcrError, OcrLine, OcrPageResult};
+pub use ocr::{
+    default_ocr_engine, ocr_page, tesseract_available, NullOcrEngine, OcrEngine, OcrError,
+    OcrLine, OcrPageResult,
+};
 #[cfg(feature = "ocr-tesseract")]
 pub use ocr::TesseractOcrEngine;
 pub use outlines::{outlines, OutlineEntry};

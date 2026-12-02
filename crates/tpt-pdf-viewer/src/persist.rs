@@ -277,12 +277,6 @@ pub fn persist_overlay_to_bytes(doc: &PdfDocument, overlay: &EditingOverlay) -> 
     Ok(buf)
 }
 
-// Suppress unused Stream import that may appear from feature toggles.
-#[allow(dead_code)]
-fn _stream_used() -> Dictionary {
-    Dictionary::new()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

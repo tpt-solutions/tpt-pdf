@@ -1,9 +1,20 @@
+use std::io::Write;
+
 use tpt_pdf_core::{Page, PdfDocument};
 
-use crate::executor::{GraphicsState, Matrix, OperatorExecutor, RenderResources};
+use crate::executor::{GraphicsState, OperatorExecutor, RenderResources};
 use crate::geometry::{collect_page_geometry, PageGeometry};
-use crate::target::{Bitmap, BitmapRenderTarget};
+use crate::print::page_device_matrix;
+use crate::target::{Bitmap, BitmapRenderTarget, RenderTarget};
+use crate::postscript::PostScriptWriter;
 use image::ImageEncoder;
+
+/// Output formats for [`PageRenderer::render_to_image`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RasterFormat {
+    Png,
+    Jpeg { quality: u8 },
+}
 
 /// Renders a single PDF page to raster output. Content streams and resources
 /// (fonts, images) are resolved fresh on each call against the document's
@@ -17,12 +28,46 @@ impl PageRenderer {
         PageRenderer
     }
 
+    /// Renders `page` at `dpi` into a new RGBA bitmap.
     pub fn render_to_bitmap(
         &self,
         doc: &PdfDocument,
         page: &Page,
         dpi: f64,
     ) -> crate::PdfResult<Bitmap> {
+        self.render_to_bitmap_with_warnings(doc, page, dpi)
+            .map(|(bitmap, _)| bitmap)
+    }
+
+    /// As [`PageRenderer::render_to_bitmap`], also returning the non-fatal
+    /// warnings collected during execution (for example images that could not
+    /// be decoded and were drawn as placeholders).
+    pub fn render_to_bitmap_with_warnings(
+        &self,
+        doc: &PdfDocument,
+        page: &Page,
+        dpi: f64,
+    ) -> crate::PdfResult<(Bitmap, Vec<String>)> {
+        let (page_w, page_h) = page_size_pt(page);
+        let scale = (dpi / 72.0).max(0.01);
+        let pixel_w = (page_w * scale).ceil().max(1.0) as u32;
+        let pixel_h = (page_h * scale).ceil().max(1.0) as u32;
+        let mut target = BitmapRenderTarget::new(pixel_w, pixel_h, dpi)?;
+        let warnings = self.render_page_into(doc, page, &mut target, scale)?;
+        Ok((target.into_bitmap(), warnings))
+    }
+
+    /// Executes the page's content into `target`. `scale` is device units per
+    /// point: `dpi / 72` for a raster target, `1.0` for PostScript (points).
+    /// The MediaBox origin maps to the device origin with y pointing down,
+    /// and the target must already be sized for `scale`.
+    pub fn render_page_into(
+        &self,
+        doc: &PdfDocument,
+        page: &Page,
+        target: &mut impl RenderTarget,
+        scale: f64,
+    ) -> crate::PdfResult<Vec<String>> {
         let inner = doc
             .inner
             .as_ref()
@@ -31,37 +76,23 @@ impl PageRenderer {
         let media_box = page.media_box();
         let x1 = media_box.x1.min(media_box.x2);
         let y2 = media_box.y1.max(media_box.y2);
-        let page_w = (media_box.x2 - media_box.x1).abs();
-        let page_h = (media_box.y2 - media_box.y1).abs();
-
-        let scale = (dpi / 72.0).max(0.01);
-        let pixel_w = (page_w * scale).ceil().max(1.0) as u32;
-        let pixel_h = (page_h * scale).ceil().max(1.0) as u32;
-
-        let mut target = BitmapRenderTarget::new(pixel_w, pixel_h, dpi)?;
 
         // PDF user space has its origin at the MediaBox's lower-left corner,
-        // y-up; device space is top-left, y-down, scaled to the requested DPI.
+        // y-up; device space is top-left, y-down, scaled by `scale`.
         let state = GraphicsState {
-            ctm: Matrix {
-                a: scale,
-                b: 0.0,
-                c: 0.0,
-                d: -scale,
-                e: -x1 * scale,
-                f: y2 * scale,
-            },
+            ctm: page_device_matrix(x1, y2, scale),
             ..Default::default()
         };
-
         let mut executor = OperatorExecutor::new(state);
 
+        // Content streams are concatenated with a separator, as the spec
+        // requires, then split so that inline images (binary data) bypass the
+        // text-based operator parser.
         let streams = page.extract_content_streams(inner)?;
-        let mut operators = Vec::new();
+        let mut content = Vec::new();
         for stream in &streams {
-            let decoded = tpt_pdf_core::decode_stream(stream)?;
-            let parsed = tpt_pdf_intelligence::content_stream::parse_content_stream(&decoded)?;
-            operators.extend(parsed.operators);
+            content.extend_from_slice(&tpt_pdf_core::decode_stream(stream)?);
+            content.push(b'\n');
         }
 
         let resources_dict = page_resources_dict(inner, page);
@@ -70,20 +101,35 @@ impl PageRenderer {
             dict: resources_dict.as_ref(),
         };
 
-        executor.execute(&operators, &resources, &mut target)?;
-
-        Ok(target.into_bitmap())
+        for segment in crate::inline_image::split_content(&content) {
+            match segment {
+                crate::inline_image::Segment::Text(text) => {
+                    let parsed = tpt_pdf_intelligence::content_stream::parse_content_stream(text)?;
+                    executor.execute(&parsed.operators, &resources, target)?;
+                }
+                crate::inline_image::Segment::Image(stream) => {
+                    executor.execute_inline_image(&stream, target);
+                }
+            }
+        }
+        Ok(std::mem::take(&mut executor.warnings))
     }
 
+    /// Writes `page` as a single-page PostScript Level 2 program. The page is
+    /// emitted at 1 device unit per point, so the PostScript page size equals
+    /// the MediaBox size. See [`crate::postscript`] for what is and is not
+    /// represented.
     pub fn render_to_postscript(
         &self,
-        _doc: &PdfDocument,
-        _page: &Page,
-        _writer: &mut impl std::io::Write,
+        doc: &PdfDocument,
+        page: &Page,
+        writer: &mut impl Write,
     ) -> crate::PdfResult<()> {
-        Err(crate::PdfError::Unsupported(
-            "PostScript output is implemented in Phase 9".into(),
-        ))
+        let (page_w, page_h) = page_size_pt(page);
+        let mut ps = PostScriptWriter::new(writer, page_w, page_h)?;
+        self.render_page_into(doc, page, &mut ps, 1.0)?;
+        ps.finish()?;
+        Ok(())
     }
 
     /// Phase 10.6: collect every vector path a page emits without
@@ -97,21 +143,33 @@ impl PageRenderer {
         collect_page_geometry(doc, page, dpi)
     }
 
+    /// Renders `page` at `dpi` and encodes it as PNG or JPEG.
     pub fn render_to_image(
         &self,
         doc: &PdfDocument,
         page: &Page,
         dpi: f64,
-        format: crate::image::ImageFormat,
+        format: RasterFormat,
     ) -> crate::PdfResult<Vec<u8>> {
         let bitmap = self.render_to_bitmap(doc, page, dpi)?;
+        let img = image::RgbaImage::from_raw(bitmap.width, bitmap.height, bitmap.data)
+            .ok_or_else(|| crate::PdfError::Render("invalid bitmap dimensions".into()))?;
+        let mut buf = Vec::new();
         match format {
-            crate::image::ImageFormat::Jpeg => {
-                let img = image::RgbaImage::from_raw(bitmap.width, bitmap.height, bitmap.data)
-                    .ok_or_else(|| crate::PdfError::Render("invalid bitmap dimensions".into()))?;
+            RasterFormat::Png => {
+                let encoder = image::codecs::png::PngEncoder::new(&mut buf);
+                encoder
+                    .write_image(
+                        img.as_raw(),
+                        bitmap.width,
+                        bitmap.height,
+                        image::ColorType::Rgba8,
+                    )
+                    .map_err(|e| crate::PdfError::Render(format!("PNG encode failed: {e}")))?;
+            }
+            RasterFormat::Jpeg { quality } => {
                 let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
-                let mut buf = Vec::new();
-                let encoder = image::codecs::jpeg::JpegEncoder::new(&mut buf);
+                let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
                 encoder
                     .write_image(
                         rgb.as_raw(),
@@ -120,13 +178,16 @@ impl PageRenderer {
                         image::ColorType::Rgb8,
                     )
                     .map_err(|e| crate::PdfError::Render(format!("JPEG encode failed: {e}")))?;
-                Ok(buf)
             }
-            other => Err(crate::PdfError::Unsupported(format!(
-                "{other:?} output is not implemented until a later phase"
-            ))),
         }
+        Ok(buf)
     }
+}
+
+/// MediaBox width and height in points.
+fn page_size_pt(page: &Page) -> (f64, f64) {
+    let mb = page.media_box();
+    ((mb.x2 - mb.x1).abs(), (mb.y2 - mb.y1).abs())
 }
 
 fn page_resources_dict(doc: &lopdf::Document, page: &Page) -> Option<lopdf::Dictionary> {

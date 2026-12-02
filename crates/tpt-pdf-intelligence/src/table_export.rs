@@ -183,8 +183,10 @@ pub fn tables_to_xlsx_bytes(tables: &[Table]) -> std::io::Result<Vec<u8>> {
     let mut zip_buf = Cursor::new(Vec::<u8>::new());
     {
         let mut zip = zip::ZipWriter::new(&mut zip_buf);
+        // Stored, not Deflated: the zip crate's DEFLATE path requires a
+        // zopfli/zlib backend that is not Apache-free and not wasm-safe.
         let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
+            .compression_method(zip::CompressionMethod::Stored);
         zip.start_file("[Content_Types].xml", opts)?;
         zip.write_all(content_types.as_bytes())?;
         zip.start_file("_rels/.rels", opts)?;
@@ -392,7 +394,7 @@ mod tests {
     fn xlsx_round_trips_via_zip() {
         let tables = vec![make_table()];
         let bytes = tables_to_xlsx_bytes(&tables).expect("xlsx builds");
-        assert!(bytes.len() > 0);
+        assert!(!bytes.is_empty());
         // PK\x03\x04 magic
         assert_eq!(bytes[0..2], [0x50, 0x4B]);
         assert_eq!(bytes[2..4], [0x03, 0x04]);
@@ -412,7 +414,7 @@ mod tests {
     fn xlsx_handles_empty_table_list() {
         // Empty input still produces a valid (empty) workbook.
         let bytes = tables_to_xlsx_bytes(&[]).expect("empty xlsx builds");
-        assert!(bytes.len() > 0);
+        assert!(!bytes.is_empty());
         assert_eq!(bytes[0..2], [0x50, 0x4B]);
     }
 

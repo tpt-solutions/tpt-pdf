@@ -1,0 +1,7 @@
+target/
+**/target/
+.git/
+fuzz/
+crates/tpt-pdf-bindings/java/build/
+crates/tpt-pdf-bindings/node/node_modules/
+**/__pycache__/

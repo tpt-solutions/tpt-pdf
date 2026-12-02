@@ -75,10 +75,8 @@ impl PdfAValidator {
             inner
                 .objects
                 .insert(id, Object::Stream(lopdf::Stream::new(dict, xml)));
-            if let Some(catalog_obj) = inner.objects.get_mut(&catalog_obj_id) {
-                if let Object::Dictionary(d) = catalog_obj {
-                    d.set(b"Metadata", Object::Reference(id));
-                }
+            if let Some(Object::Dictionary(d)) = inner.objects.get_mut(&catalog_obj_id) {
+                d.set(b"Metadata", Object::Reference(id));
             }
         }
         Ok(())
@@ -147,7 +145,7 @@ impl PdfAValidator {
         if already {
             return Ok(());
         }
-        let icc = minimal_srgb_icc_profile();
+        let icc = srgb_icc_profile();
         let icc_id = (inner.max_id, 0);
         inner.max_id += 1;
         let mut icc_dict = lopdf::Dictionary::new();
@@ -304,8 +302,10 @@ impl PdfUAValidator {
             .inner
             .as_ref()
             .ok_or_else(|| crate::PdfError::Generation("no inner document".into()))?;
-        let mut report = ValidationReport::default();
-        report.is_valid = true;
+        let mut report = ValidationReport {
+            is_valid: true,
+            ..Default::default()
+        };
         check_pdf_ua_marked(inner, &mut report);
         check_struct_tree_root(inner, &mut report);
         check_xmp_ua(inner, &mut report);
@@ -414,13 +414,11 @@ fn check_no_encryption(inner: &Document, report: &mut ValidationReport) {
 }
 
 fn check_no_javascript(inner: &Document, report: &mut ValidationReport) {
-    for (_id, obj) in inner.objects.iter() {
+    for obj in inner.objects.values() {
         if let Object::Dictionary(d) = obj {
-            if let Ok(s) = d.get(b"S") {
-                if let Object::Name(n) = s {
-                    if n == b"JavaScript" {
-                        report.add_error("E_PDFA_JAVASCRIPT", "JavaScript actions violate PDF/A");
-                    }
+            if let Ok(Object::Name(n)) = d.get(b"S") {
+                if n == b"JavaScript" {
+                    report.add_error("E_PDFA_JAVASCRIPT", "JavaScript actions violate PDF/A");
                 }
             }
         }
@@ -428,15 +426,13 @@ fn check_no_javascript(inner: &Document, report: &mut ValidationReport) {
 }
 
 fn check_external_content(inner: &Document, report: &mut ValidationReport) {
-    for (_id, obj) in inner.objects.iter() {
+    for obj in inner.objects.values() {
         if let Object::Dictionary(d) = obj {
-            if let Ok(f) = d.get(b"F") {
-                if let Object::String(_, _) = f {
-                    report.add_warning(
-                        "W_PDFA_EXTERNAL",
-                        "external file reference found (/F entry)",
-                    );
-                }
+            if let Ok(Object::String(_, _)) = d.get(b"F") {
+                report.add_warning(
+                    "W_PDFA_EXTERNAL",
+                    "external file reference found (/F entry)",
+                );
             }
         }
     }
@@ -455,16 +451,12 @@ fn check_transparency(
         return;
     }
     let mut has_transparency = false;
-    for (_id, obj) in inner.objects.iter() {
+    for obj in inner.objects.values() {
         if let Object::Dictionary(d) = obj {
-            if let Ok(g) = d.get(b"Group") {
-                if let Object::Dictionary(gd) = g {
-                    if let Ok(s) = gd.get(b"S") {
-                        if let Object::Name(n) = s {
-                            if n == b"Transparency" {
-                                has_transparency = true;
-                            }
-                        }
+            if let Ok(Object::Dictionary(gd)) = d.get(b"Group") {
+                if let Ok(Object::Name(n)) = gd.get(b"S") {
+                    if n == b"Transparency" {
+                        has_transparency = true;
                     }
                 }
             }
@@ -562,30 +554,22 @@ fn check_output_intent(inner: &Document, report: &mut ValidationReport) {
 
 /// Walks every page's `/Resources /Font` dict and reports any font that
 /// has no embedded program (no `/FontFile`, `/FontFile2`, or `/FontFile3`).
-/// PDF/A requires all fonts to be embedded; the standard 14 are exempt.
+///
+/// All PDF/A parts require every font to be embedded, the standard 14
+/// included, so there is no exemption. The `A` (accessible) conformance
+/// levels also require a `/ToUnicode` map on every font so text can be
+/// extracted.
 fn check_fonts_embedded(
     inner: &Document,
     report: &mut ValidationReport,
-    _conformance: &PdfAConformance,
+    conformance: &PdfAConformance,
 ) {
-    const STANDARD_14: &[&[u8]] = &[
-        b"Courier",
-        b"Courier-Bold",
-        b"Courier-BoldOblique",
-        b"Courier-Oblique",
-        b"Helvetica",
-        b"Helvetica-Bold",
-        b"Helvetica-BoldOblique",
-        b"Helvetica-Oblique",
-        b"Times-Roman",
-        b"Times-Bold",
-        b"Times-BoldItalic",
-        b"Times-Italic",
-        b"Symbol",
-        b"ZapfDingbats",
-    ];
+    let requires_unicode = matches!(
+        conformance,
+        PdfAConformance::PdfA1A | PdfAConformance::PdfA2A | PdfAConformance::PdfA3A
+    );
     let mut stack: Vec<(u32, u16)> = Vec::new();
-    for (_id, obj) in inner.objects.iter() {
+    for obj in inner.objects.values() {
         if let Object::Dictionary(d) = obj {
             if let Ok(pages) = d.get(b"Pages") {
                 if let Ok(pages_id) = pages.as_reference() {
@@ -633,18 +617,13 @@ fn check_fonts_embedded(
                 .ok()
                 .and_then(|o| o.as_name().ok())
                 .map(|n| n.to_vec());
-            if let Some(name) = &base_font {
-                if STANDARD_14.iter().any(|s| s == name) {
-                    continue;
-                }
-            }
             let mut desc = font
                 .get(b"FontDescriptor")
                 .ok()
                 .and_then(|o| resolve_dict(inner, o));
             if desc.is_none() {
                 if let Ok(descendants) = font.get(b"DescendantFonts") {
-                    if let Some(arr) = resolve_obj(inner, descendants).as_array().ok() {
+                    if let Ok(arr) = resolve_obj(inner, descendants).as_array() {
                         if let Some(first) = arr.first() {
                             if let Some(fd) = resolve_dict(inner, first) {
                                 desc = fd
@@ -660,16 +639,25 @@ fn check_fonts_embedded(
             let has_program = desc.has(b"FontFile")
                 || desc.has(b"FontFile2")
                 || desc.has(b"FontFile3");
+            let label = base_font
+                .as_deref()
+                .and_then(|n| std::str::from_utf8(n).ok())
+                .unwrap_or("<unnamed>");
             if !has_program {
-                let label = base_font
-                    .as_deref()
-                    .and_then(|n| std::str::from_utf8(n).ok())
-                    .unwrap_or("<unnamed>");
                 report.add_error(
                     "E_PDFA_FONT_NOT_EMBEDDED",
                     &format!(
                         "font '{}' is not embedded; PDF/A requires all fonts to be embedded",
                         label
+                    ),
+                );
+            }
+            if requires_unicode && !font.has(b"ToUnicode") {
+                report.add_error(
+                    "E_PDFA_FONT_NO_TOUNICODE",
+                    &format!(
+                        "font '{}' has no ToUnicode map; PDF/A-{:?} requires one",
+                        label, conformance
                     ),
                 );
             }
@@ -699,25 +687,23 @@ fn check_color_spaces(
         PdfAConformance::PdfA1A | PdfAConformance::PdfA1B => allowed_p1,
         _ => allowed_p2,
     };
-    for (_id, obj) in inner.objects.iter() {
+    for obj in inner.objects.values() {
         if let Object::Dictionary(d) = obj {
-            if let Ok(cs) = d.get(b"ColorSpace") {
-                if let Object::Array(arr) = cs {
-                    if let Some(Object::Name(name)) = arr.first() {
-                        if !allowed.iter().any(|a| a == name) {
-                            let allowed_names: Vec<String> = allowed
-                                .iter()
-                                .map(|a| String::from_utf8_lossy(a).into_owned())
-                                .collect();
-                            report.add_warning(
-                                "W_PDFA_COLORSPACE",
-                                &format!(
-                                    "non-PDF/A color space {:?} used; allowed: {:?}",
-                                    String::from_utf8_lossy(name),
-                                    allowed_names
-                                ),
-                            );
-                        }
+            if let Ok(Object::Array(arr)) = d.get(b"ColorSpace") {
+                if let Some(Object::Name(name)) = arr.first() {
+                    if !allowed.iter().any(|a| a == name) {
+                        let allowed_names: Vec<String> = allowed
+                            .iter()
+                            .map(|a| String::from_utf8_lossy(a).into_owned())
+                            .collect();
+                        report.add_warning(
+                            "W_PDFA_COLORSPACE",
+                            &format!(
+                                "non-PDF/A color space {:?} used; allowed: {:?}",
+                                String::from_utf8_lossy(name),
+                                allowed_names
+                            ),
+                        );
                     }
                 }
             }
@@ -756,19 +742,17 @@ fn check_annotations(inner: &Document, report: &mut ValidationReport) {
         b"3D",
         b"Redact",
     ];
-    for (_id, obj) in inner.objects.iter() {
+    for obj in inner.objects.values() {
         if let Object::Dictionary(d) = obj {
-            if let Ok(s) = d.get(b"Subtype") {
-                if let Object::Name(name) = s {
-                    if ANNOT_TYPES.iter().any(|a| a == name) && !d.has(b"F") {
-                        report.add_warning(
-                            "W_PDFA_ANNOT_PRINT_FLAG",
-                            &format!(
-                                "annotation of subtype {:?} lacks /F print flag",
-                                String::from_utf8_lossy(name)
-                            ),
-                        );
-                    }
+            if let Ok(Object::Name(name)) = d.get(b"Subtype") {
+                if ANNOT_TYPES.iter().any(|a| a == name) && !d.has(b"F") {
+                    report.add_warning(
+                        "W_PDFA_ANNOT_PRINT_FLAG",
+                        &format!(
+                            "annotation of subtype {:?} lacks /F print flag",
+                            String::from_utf8_lossy(name)
+                        ),
+                    );
                 }
             }
         }
@@ -779,7 +763,7 @@ fn check_annotations(inner: &Document, report: &mut ValidationReport) {
 /// /AcroForm hierarchy. Widget annotations without /T or /Kids risk
 /// being orphans; flag them as warnings.
 fn check_form_fields(inner: &Document, report: &mut ValidationReport) {
-    for (_id, obj) in inner.objects.iter() {
+    for obj in inner.objects.values() {
         if let Object::Dictionary(d) = obj {
             let is_widget = d
                 .get(b"Subtype")
@@ -844,25 +828,109 @@ fn resolve_dict<'a>(inner: &'a Document, obj: &'a Object) -> Option<&'a lopdf::D
     resolve_obj(inner, obj).as_dict().ok()
 }
 
-/// Build a *minimal* ICC profile identifying itself as sRGB. The full
-/// sRGB profile is ~3.5 KB; this stub is enough to pass the PDF/A
-/// structural checks. Callers that need strict conformance should
-/// replace it with a real profile loaded from disk.
-fn minimal_srgb_icc_profile() -> Vec<u8> {
-    let mut out = Vec::with_capacity(132);
-    out.extend_from_slice(&128u32.to_be_bytes()); // header size placeholder
-    out.extend_from_slice(b"\0\0\0\0"); // CMM type
-    out.extend_from_slice(&0x02400000u32.to_be_bytes()); // version 4.0
-    out.extend_from_slice(&0x6D6E7472u32.to_be_bytes()); // 'mntr'
-    out.extend_from_slice(&[0u8; 12]); // device attrs + rendering intent
-    out.extend_from_slice(&[0u8; 12]); // illuminant (D50 XYZ)
-    out.extend_from_slice(&[0u8; 4]); // creator
-    out.extend_from_slice(&[0u8; 16]); // profile ID
-    out.extend_from_slice(&[0u8; 28]); // reserved
-    while out.len() < 128 {
-        out.push(0);
+/// Build a valid ICC v2 display profile for sRGB (IEC 61966-2.1).
+///
+/// It is a matrix/TRC profile: the D50-adapted sRGB primaries (rXYZ, gXYZ,
+/// bXYZ), the D50 media white point (wtpt), one gamma-2.2 curve per channel
+/// (rTRC, gTRC, bTRC) and the textual tags desc and cprt. The header
+/// carries the fixed PCS illuminant and a fixed creation date, so the
+/// output is deterministic.
+///
+/// The TRC is a pure gamma of 2.2 rather than the piecewise sRGB curve.
+/// That is the common approximation, and the profile is valid as an
+/// OutputIntent DestOutputProfile.
+pub(crate) fn srgb_icc_profile() -> Vec<u8> {
+    // D50 PCS white point, s15Fixed16 as used in the header illuminant.
+    const D50: [f64; 3] = [0.9642, 1.0, 0.8249];
+    // sRGB primaries adapted to D50 (Bradford), as published in IEC 61966-2.1.
+    const RED: [f64; 3] = [0.4360747, 0.2225045, 0.0139322];
+    const GREEN: [f64; 3] = [0.3850649, 0.7168786, 0.0971045];
+    const BLUE: [f64; 3] = [0.1430804, 0.0606169, 0.7141733];
+
+    let s15 = |v: f64| ((v * 65536.0).round() as i32).to_be_bytes();
+    let xyz_tag = |xyz: [f64; 3]| {
+        let mut t = b"XYZ \0\0\0\0".to_vec();
+        for v in xyz {
+            t.extend_from_slice(&s15(v));
+        }
+        t
+    };
+    let curve_tag = || {
+        // curveType with one entry is a gamma in u8Fixed8 (2.2 -> 0x0233).
+        let mut t = b"curv\0\0\0\0".to_vec();
+        t.extend_from_slice(&1u32.to_be_bytes());
+        t.extend_from_slice(&((2.2f64 * 256.0).round() as u16).to_be_bytes());
+        t
+    };
+    let ascii_text = |text: &str| {
+        let mut t = b"text\0\0\0\0".to_vec();
+        t.extend_from_slice(text.as_bytes());
+        t.push(0);
+        t
+    };
+    let desc_text = "sRGB IEC61966-2.1";
+    let mut desc = b"desc\0\0\0\0".to_vec();
+    desc.extend_from_slice(&((desc_text.len() + 1) as u32).to_be_bytes());
+    desc.extend_from_slice(desc_text.as_bytes());
+    desc.push(0);
+    desc.extend_from_slice(&[0u8; 4 + 4 + 2 + 1 + 67]); // empty Unicode and ScriptCode parts
+
+    let tags: Vec<(&[u8; 4], Vec<u8>)> = vec![
+        (b"desc", desc),
+        (b"cprt", ascii_text("No copyright; sRGB reference profile")),
+        (b"wtpt", xyz_tag(D50)),
+        (b"rXYZ", xyz_tag(RED)),
+        (b"gXYZ", xyz_tag(GREEN)),
+        (b"bXYZ", xyz_tag(BLUE)),
+        (b"rTRC", curve_tag()),
+        (b"gTRC", curve_tag()),
+        (b"bTRC", curve_tag()),
+    ];
+
+    let header_len = 128;
+    let table_len = 4 + tags.len() * 12;
+    let mut data_offset = header_len + table_len;
+    let mut table = Vec::with_capacity(table_len);
+    table.extend_from_slice(&(tags.len() as u32).to_be_bytes());
+    let mut body = Vec::new();
+    for (sig, data) in &tags {
+        table.extend_from_slice(*sig);
+        table.extend_from_slice(&(data_offset as u32).to_be_bytes());
+        table.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        body.extend_from_slice(data);
+        data_offset += data.len();
+        while body.len() % 4 != 0 {
+            body.push(0);
+            data_offset += 1;
+        }
     }
-    out.extend_from_slice(&0u32.to_be_bytes()); // tag count
+    let total = header_len + table.len() + body.len();
+
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&(total as u32).to_be_bytes()); // profile size
+    out.extend_from_slice(&[0u8; 4]); // preferred CMM
+    out.extend_from_slice(&0x0210_0000u32.to_be_bytes()); // version 2.1.0
+    out.extend_from_slice(b"mntr"); // device class: display
+    out.extend_from_slice(b"RGB "); // colour space
+    out.extend_from_slice(b"XYZ "); // profile connection space
+    // Creation date 2000-01-01 00:00:00 (fixed for reproducible output).
+    out.extend_from_slice(&[0x07, 0xD0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0]);
+    out.extend_from_slice(b"acsp"); // file signature
+    out.extend_from_slice(&[0u8; 4]); // primary platform
+    out.extend_from_slice(&[0u8; 4]); // flags
+    out.extend_from_slice(&[0u8; 4]); // device manufacturer
+    out.extend_from_slice(&[0u8; 4]); // device model
+    out.extend_from_slice(&[0u8; 8]); // device attributes
+    out.extend_from_slice(&[0u8; 4]); // rendering intent: perceptual
+    out.extend_from_slice(&s15(D50[0]));
+    out.extend_from_slice(&s15(D50[1]));
+    out.extend_from_slice(&s15(D50[2])); // PCS illuminant
+    out.extend_from_slice(&[0u8; 4]); // profile creator
+    out.extend_from_slice(&[0u8; 16]); // profile ID (optional in v2)
+    out.extend_from_slice(&[0u8; 28]); // reserved
+    debug_assert_eq!(out.len(), header_len);
+    out.extend_from_slice(&table);
+    out.extend_from_slice(&body);
     out
 }
 
@@ -874,4 +942,56 @@ pub(crate) fn find_catalog_id(inner: &Document) -> crate::PdfResult<(u32, u16)> 
     root_ref
         .as_reference()
         .map_err(|e| crate::PdfError::Generation(format!("Root not a ref: {}", e)))
+}
+
+#[cfg(test)]
+mod icc_tests {
+    use super::srgb_icc_profile;
+
+    fn u32_at(data: &[u8], at: usize) -> u32 {
+        u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]])
+    }
+
+    #[test]
+    fn srgb_profile_has_valid_header_and_tag_table() {
+        let profile = srgb_icc_profile();
+        assert!(profile.len() > 128);
+        assert_eq!(u32_at(&profile, 0) as usize, profile.len(), "header size field");
+        assert_eq!(&profile[12..16], b"mntr", "device class");
+        assert_eq!(&profile[16..20], b"RGB ", "colour space");
+        assert_eq!(&profile[20..24], b"XYZ ", "PCS");
+        assert_eq!(&profile[36..40], b"acsp", "file signature");
+
+        let tag_count = u32_at(&profile, 128) as usize;
+        assert_eq!(tag_count, 9);
+        let mut sigs = Vec::new();
+        for i in 0..tag_count {
+            let entry = 132 + i * 12;
+            let sig = &profile[entry..entry + 4];
+            let offset = u32_at(&profile, entry + 4) as usize;
+            let size = u32_at(&profile, entry + 8) as usize;
+            assert_eq!(offset % 4, 0, "tag offset must be 4-byte aligned");
+            assert!(offset + size <= profile.len(), "tag data in bounds");
+            sigs.push(String::from_utf8_lossy(sig).into_owned());
+        }
+        for required in ["desc", "cprt", "wtpt", "rXYZ", "gXYZ", "bXYZ", "rTRC", "gTRC", "bTRC"] {
+            assert!(sigs.iter().any(|s| s == required), "missing tag {required}");
+        }
+    }
+
+    #[test]
+    fn srgb_profile_colorant_tags_hold_xyz_data() {
+        let profile = srgb_icc_profile();
+        let tag_count = u32_at(&profile, 128) as usize;
+        for i in 0..tag_count {
+            let entry = 132 + i * 12;
+            if &profile[entry..entry + 4] == b"rXYZ" {
+                let offset = u32_at(&profile, entry + 4) as usize;
+                assert_eq!(&profile[offset..offset + 4], b"XYZ ");
+                // Red colorant Y is about 0.2225 (s15Fixed16).
+                let y = u32_at(&profile, offset + 12) as i32 as f64 / 65536.0;
+                assert!((y - 0.2225045).abs() < 1e-4, "rXYZ Y = {y}");
+            }
+        }
+    }
 }

@@ -55,11 +55,14 @@ and painting onto a `tiny-skia` pixel buffer.
 | `color`     | `Color` (RGBA), `ColorSpace`, simple CMYK→RGB conversion, ICC stubs     |
 | `executor`  | `OperatorExecutor`, `GraphicsState`, `RenderingContext`, `RenderResources`, `Matrix`, `Path` |
 | `font`      | TrueType / OpenType via `ttf-parser`, glyph rasteriser, hinting + subpixel modes |
-| `image`     | JPEG + raw sample decoding; JPX/JBIG2/CCITT are gated behind `phase6`   |
+| `image`     | JPEG, raw 1/2/4/8/16-bit samples, JPX/JBIG2/CCITT (on by default via `phase6`) |
+| `inline_image` | Inline image (`BI`/`ID`/`EI`) splitting and stream filter decoding (ASCIIHex, ASCII85, RunLength, Flate, LZW) |
 | `page`      | `PageRenderer` — the entry point most callers want                       |
 | `pipeline`  | `PathTessellator` (lyon) + `Rasterizer` + `Blender` for triangle-level access |
 | `shading`   | Linear (Type 2) / radial (Type 3) / function (Type 1) shadings; tiling patterns |
-| `target`    | `RenderTarget` trait, `BitmapRenderTarget`, `Bitmap`, `PaintOptions`, high-DPI / PS stubs |
+| `target`    | `RenderTarget` trait, `BitmapRenderTarget`, `HighDpiRenderTarget` (72/150/300/600 dpi presets), `Bitmap`, `PaintOptions` |
+| `postscript` | `PostScriptWriter`: PostScript Level 2 output (DSC header, paths, clips, images, glyph stencils) |
+| `print`     | `PrintMarks` (crop/bleed/registration), bleed sizing, `rgb_to_cmyk`, `separate_cmyk` |
 
 ## Quick start
 
@@ -136,8 +139,8 @@ Implemented (Phases 4 and 5):
 - Triangle-level pipeline (`PathTessellator` + `Rasterizer` + `Blender`) for
   callers that want geometry rather than a bitmap.
 - `RenderTarget` trait is the integration point: `BitmapRenderTarget` is the
-  production implementation; `PostScriptRenderTarget` and `HighDpiRenderTarget`
-  remain Phase 9 stubs.
+  production implementation. `PostScriptWriter` and `HighDpiRenderTarget` are
+  implemented in Phase 9 (see the `postscript` and `print` modules for limits).
 
 Not in this phase:
 - Soft masks and transparency groups (deferred to a future phase; the
@@ -145,4 +148,3 @@ Not in this phase:
   straightforward).
 - Type 1 / CFF / CIDFont glyph extraction (programs are recognised but the
   outline interpreter is not in place; text falls back to the system font).
-- PostScript and High-DPI output targets.

@@ -1,0 +1,26 @@
+# TEMPLATE for a winget-pkgs submission. Replace every @PLACEHOLDER@ with the
+# release values, then validate with `winget validate` before submitting.
+#
+#   @VERSION@            release version without the leading "v", e.g. 0.1.0
+#   @SHA256_X64_WIN@     SHA-256 of tpt-pdf-x86_64-pc-windows-msvc.zip
+#                        (shasum -a 256 or Get-FileHash -Algorithm SHA256)
+#   @RELEASE_DATE@       YYYY-MM-DD of the release
+#
+# The zip contains tpt-pdf-x86_64-pc-windows-msvc/tpt-pdf.exe, so the portable
+# installer uses a nested executable path.
+
+PackageIdentifier: TptSolutions.TptPdf
+PackageVersion: @VERSION@
+InstallerLocale: en-US
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: tpt-pdf-x86_64-pc-windows-msvc\tpt-pdf.exe
+    PortableCommandAlias: tpt-pdf
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/TPT-Solutions/tpt-pdf/releases/download/v@VERSION@/tpt-pdf-x86_64-pc-windows-msvc.zip
+    InstallerSha256: @SHA256_X64_WIN@
+ManifestType: installer
+ManifestVersion: 1.6.0
+ReleaseDate: @RELEASE_DATE@

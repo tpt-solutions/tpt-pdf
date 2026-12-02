@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tpt-pdf"
+version = "0.1.0"
+description = "Python bindings for the tpt-pdf C ABI: load, extract, generate and render PDFs"
+requires-python = ">=3.9"
+license = { text = "MIT OR Apache-2.0" }
+authors = [{ name = "TPT Solutions" }]
+keywords = ["pdf", "pdf-parser", "pdf-generation", "ctypes"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Multimedia :: Graphics",
+]
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/TPT-Solutions/tpt-pdf"
+
+[tool.setuptools]
+packages = ["tpt_pdf", "tpt_pdf.tests"]
+
+# The wheel bundles the native library when the build copies it into tpt_pdf/
+# first (see .github/workflows/python-wheels.yml). Without that copy the
+# loader falls back to TPT_PDF_CAPI_PATH or target/ (local development).
+[tool.setuptools.package-data]
+tpt_pdf = ["*.so", "*.dylib", "*.dll"]
+
+[tool.cibuildwheel]
+skip = ["*-musllinux*", "*-win32", "*-manylinux_i686", "pp*"]

@@ -15,7 +15,6 @@
 //! `OcrError::Subprocess` on the first call so the UI can surface a
 //! "please install tesseract" message rather than failing silently.
 
-use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -211,11 +210,11 @@ fn parse_tesseract_tsv(
         )));
     }
 
-    // Group words by line_num (4th column from the right? — actually
-    // it's the 5th field). Use a HashMap keyed by (block, par, line)
-    // to assemble lines.
+    // Group words by (block_num, par_num, line_num) to assemble lines.
+    // Each entry: (left, top, right, bottom, confidence sum, text).
+    type LineAccum = (f64, f64, f64, f64, f64, String);
     use std::collections::BTreeMap;
-    let mut lines: BTreeMap<(i64, i64, i64), (f64, f64, f64, f64, f64, String)> = BTreeMap::new();
+    let mut lines: BTreeMap<(i64, i64, i64), LineAccum> = BTreeMap::new();
 
     for row in iter {
         let cols: Vec<&str> = row.split('\t').collect();

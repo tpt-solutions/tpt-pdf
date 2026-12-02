@@ -84,10 +84,87 @@ fn can_round_trip_pdf() {
     assert_eq!(reloaded.page_count(), 1);
 }
 
+/// Builds a one-page PDF whose content stream is `content`, optionally FlateDecode-compressed.
+fn pdf_with_content_stream(content: &[u8], flate: bool) -> Vec<u8> {
+    use lopdf::{Dictionary, Document, Object, Stream as LStream};
+    let mut doc = Document::with_version("1.4");
+    let mut sdict = Dictionary::new();
+    let body = if flate {
+        sdict.set("Filter", Object::Name(b"FlateDecode".to_vec()));
+        tpt_pdf_core::encode_stream(content, Filter::FlateDecode).unwrap()
+    } else {
+        content.to_vec()
+    };
+    let content_id = doc.add_object(Object::Stream(LStream::new(sdict, body)));
+    let pages_id = doc.new_object_id();
+    let mut page = Dictionary::new();
+    page.set("Type", Object::Name(b"Page".to_vec()));
+    page.set("Parent", Object::Reference(pages_id));
+    page.set(
+        "MediaBox",
+        Object::Array(vec![0.into(), 0.into(), 612.into(), 792.into()]),
+    );
+    page.set("Contents", Object::Reference(content_id));
+    let page_id = doc.add_object(Object::Dictionary(page));
+    let mut pages = Dictionary::new();
+    pages.set("Type", Object::Name(b"Pages".to_vec()));
+    pages.set("Kids", Object::Array(vec![Object::Reference(page_id)]));
+    pages.set("Count", 1);
+    doc.objects.insert(pages_id, Object::Dictionary(pages));
+    let mut catalog = Dictionary::new();
+    catalog.set("Type", Object::Name(b"Catalog".to_vec()));
+    catalog.set("Pages", Object::Reference(pages_id));
+    let catalog_id = doc.add_object(Object::Dictionary(catalog));
+    doc.trailer.set("Root", Object::Reference(catalog_id));
+    let mut buf = Vec::new();
+    doc.save_to(&mut buf).unwrap();
+    buf
+}
+
 #[test]
-#[allow(clippy::assertions_on_constants)]
 fn can_parse_content_stream() {
-    assert!(true, "Placeholder for content stream parsing test")
+    // Real parser path: PdfDocument::load -> Page::extract_content_streams -> decode_stream.
+    let program = b"BT /F1 12 Tf 72 700 Td (Hello) Tj ET 0 0 1 rg 10 10 100 50 re f";
+    for flate in [false, true] {
+        let bytes = pdf_with_content_stream(program, flate);
+        let doc = PdfDocument::load(&bytes).expect("load");
+        let page = doc.get_page(1).expect("page 1");
+        let streams = page
+            .extract_content_streams(doc.inner.as_ref().expect("inner"))
+            .expect("content streams");
+        assert_eq!(streams.len(), 1);
+        let decoded = decode_stream(&streams[0]).expect("decode content stream");
+        assert_eq!(decoded, program, "flate={flate}");
+        let text = String::from_utf8_lossy(&decoded);
+        assert!(text.contains("(Hello) Tj"));
+        assert!(text.contains("re f"));
+    }
+}
+
+#[test]
+fn crypt_filter_is_identity() {
+    let stream = Stream {
+        dictionary: Default::default(),
+        data: b"passthrough".to_vec(),
+        filters: vec![Filter::Crypt],
+    };
+    assert_eq!(decode_stream(&stream).unwrap(), b"passthrough");
+    assert_eq!(encode_stream(b"abc", Filter::Crypt).unwrap(), b"abc");
+}
+
+#[test]
+fn jbig2_and_jpx_decode_report_unsupported() {
+    for filter in [Filter::Jbig2Decode, Filter::JpxDecode] {
+        let stream = Stream {
+            dictionary: Default::default(),
+            data: vec![0, 1, 2],
+            filters: vec![filter],
+        };
+        assert!(matches!(
+            decode_stream(&stream),
+            Err(tpt_pdf_core::PdfError::Unsupported(_))
+        ));
+    }
 }
 
 #[test]

@@ -6,14 +6,18 @@ description = "Pixel-perfect PDF rendering engine with font and graphics pipelin
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+rust-version.workspace = true
+documentation = "https://docs.rs/tpt-pdf-render"
+readme = "README.md"
+keywords = ["pdf", "rasterizer", "render", "fonts", "bitmap"]
+categories = ["rendering", "rendering::data-formats", "multimedia::images", "graphics"]
 
 [dependencies]
-tpt-pdf-core = { path = "../tpt-pdf-core" }
-tpt-pdf-intelligence = { path = "../tpt-pdf-intelligence" }
+tpt-pdf-core = { path = "../tpt-pdf-core", version = "0.1.0" }
+tpt-pdf-intelligence = { path = "../tpt-pdf-intelligence", version = "0.1.0" }
 lopdf = "0.33"
-lyon = "1"
 tiny-skia = "0.11"
-image = { version = "0.24", default-features = false, features = ["jpeg"] }
+image = { version = "0.24", default-features = false, features = ["jpeg", "png"] }
 ttf-parser = "0.25"
 thiserror = "1"
 serde = { version = "1", features = ["derive"] }
@@ -24,9 +28,12 @@ lyon_path = "1"
 lyon_tessellation = "1"
 
 [features]
-default = []
+default = ["phase6"]
 phase6 = ["dep:hayro-jbig2", "dep:hayro-jpeg2000", "dep:hayro-ccitt"]
 
 [dev-dependencies]
 tempfile = "3"
 criterion = { version = "0.5", features = ["html_reports"] }
+
+[package.metadata.docs.rs]
+all-features = true

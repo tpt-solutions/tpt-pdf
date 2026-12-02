@@ -667,6 +667,30 @@ impl TintFunction {
     }
 }
 
+/// Naive RGB -> CMYK: `K = 1 - max(R, G, B)` and the remaining inks derived
+/// from it. Inputs and outputs are in `[0, 1]`. Pure black maps to K only.
+/// This is not a press-calibrated transform; use an ICC profile for that.
+pub fn rgb_to_cmyk(r: f64, g: f64, b: f64) -> [f64; 4] {
+    let (r, g, b) = (r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0));
+    let k = 1.0 - r.max(g).max(b);
+    if k >= 1.0 {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let inv = 1.0 - k;
+    [(1.0 - r - k) / inv, (1.0 - g - k) / inv, (1.0 - b - k) / inv, k]
+}
+
+/// Naive CMYK -> RGB, the inverse of [`rgb_to_cmyk`]: `R = (1 - C)(1 - K)`.
+pub fn cmyk_to_rgb(c: f64, m: f64, y: f64, k: f64) -> [f64; 3] {
+    let (c, m, y, k) = (
+        c.clamp(0.0, 1.0),
+        m.clamp(0.0, 1.0),
+        y.clamp(0.0, 1.0),
+        k.clamp(0.0, 1.0),
+    );
+    [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)]
+}
+
 /// Color manager state: parsed ICC profiles and resolved tint transforms.
 #[derive(Default)]
 pub struct ColorManager {
@@ -675,17 +699,59 @@ pub struct ColorManager {
 }
 
 impl ColorManager {
-    /// Basic space-to-space conversion via RGB as the intermediate representation.
-    /// ICC profiles are consulted when present and the source space is
-    /// `ICCBased` (lookup key is the profile's `/N` value, since the PDF
-    /// stream data is what disambiguates a profile in practice).
+    /// Converts a colour expressed in `from` components into `to` components.
+    ///
+    /// Supported spaces are the device families: `DeviceGray` (and `CalGray`),
+    /// `DeviceRGB` (and `CalRGB`) and `DeviceCMYK`. Conversions use the naive
+    /// formulas in [`rgb_to_cmyk`] / [`cmyk_to_rgb`] and a Rec. 601 luma for
+    /// gray, so they are not colorimetrically exact. **ICC profiles are not
+    /// applied here**: `ICCBased`, `Lab`, `Separation` and `DeviceN` return
+    /// `Unsupported` rather than being approximated silently.
     pub fn convert_color(
         &self,
-        color: &Color,
-        _from: &ColorSpace,
-        _to: &ColorSpace,
-    ) -> crate::PdfResult<Color> {
-        Ok(*color)
+        components: &[f64],
+        from: ColorSpace,
+        to: ColorSpace,
+    ) -> crate::PdfResult<Vec<f64>> {
+        let device = |cs: ColorSpace| {
+            matches!(
+                cs,
+                ColorSpace::DeviceGray
+                    | ColorSpace::CalGray
+                    | ColorSpace::DeviceRGB
+                    | ColorSpace::CalRGB
+                    | ColorSpace::DeviceCMYK
+            )
+        };
+        if !device(from) || !device(to) {
+            return Err(crate::PdfError::Unsupported(format!(
+                "colour conversion from {from:?} to {to:?} is not implemented (ICC is not applied)"
+            )));
+        }
+        let want = from.channel_count();
+        if components.len() < want {
+            return Err(crate::PdfError::Parse(format!(
+                "{from:?} colour needs {want} components, got {}",
+                components.len()
+            )));
+        }
+        let c = |i: usize| components[i].clamp(0.0, 1.0);
+        // Normalise the source to RGB, then (for CMYK targets) to CMYK.
+        let rgb = match from {
+            ColorSpace::DeviceGray | ColorSpace::CalGray => {
+                let g = c(0);
+                [g, g, g]
+            }
+            ColorSpace::DeviceRGB | ColorSpace::CalRGB => [c(0), c(1), c(2)],
+            _ => cmyk_to_rgb(c(0), c(1), c(2), c(3)),
+        };
+        Ok(match to {
+            ColorSpace::DeviceGray | ColorSpace::CalGray => {
+                vec![0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]]
+            }
+            ColorSpace::DeviceRGB | ColorSpace::CalRGB => rgb.to_vec(),
+            _ => rgb_to_cmyk(rgb[0], rgb[1], rgb[2]).to_vec(),
+        })
     }
 
     /// Load and parse an ICC profile from a raw byte slice. Returns the

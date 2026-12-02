@@ -194,7 +194,7 @@ fn blocks_to_html(blocks: &[TextBlock], tables: &[Table]) -> String {
     });
 
     for block in sorted {
-        let text = escape_html(&block.text.trim());
+        let text = escape_html(block.text.trim());
         if text.is_empty() {
             continue;
         }

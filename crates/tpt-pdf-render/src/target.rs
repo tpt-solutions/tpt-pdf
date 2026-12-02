@@ -545,57 +545,117 @@ fn overlay_channel(dst: f32, src: f32) -> f32 {
     }
 }
 
-/// Convenience constant: the default size in PostScript points used for
-/// `PostScriptWriter::new` when the caller doesn't have a specific page size.
-pub const DEFAULT_PS_PAGE_PT: f64 = 612.0;
+/// Print-quality resolution presets, in dots per inch.
+pub const DRAFT_DPI: f64 = 72.0;
+pub const SCREEN_DPI: f64 = 150.0;
+pub const PRESS_DPI: f64 = 300.0;
+pub const PREMIUM_DPI: f64 = 600.0;
 
-/// Stub for Phase 9. The real implementation will spool a PostScript
-/// program describing the page. For now this just exists so the public
-/// `RenderTarget` re-export compiles.
-pub struct PostScriptRenderTarget;
+/// A bitmap target sized from a page size in points and a resolution.
+///
+/// Wraps a [`BitmapRenderTarget`], so it behaves like one; the difference is
+/// that the caller specifies points and DPI and the pixel size is derived
+/// (`px = pt * dpi / 72`, rounded up). Use [`HighDpiRenderTarget::scale`] as
+/// the scale argument to `PageRenderer::render_page_into`.
+pub struct HighDpiRenderTarget {
+    inner: BitmapRenderTarget,
+    dpi: f64,
+}
 
-impl RenderTarget for PostScriptRenderTarget {
-    fn width(&self) -> u32 { 0 }
-    fn height(&self) -> u32 { 0 }
-    fn clip_depth(&self) -> usize { 0 }
-    fn push_clip(&mut self, _: &crate::executor::Path, _: bool, _: PaintOptions) {}
-    fn pop_clip(&mut self) {}
-    fn reset_clip(&mut self) {}
-    fn fill_path(&mut self, _: &crate::executor::Path, _: crate::color::Color, _: PaintOptions) {}
-    fn stroke_path(
-        &mut self,
-        _: &crate::executor::Path,
-        _: crate::color::Color,
-        _: f64,
-        _: tiny_skia::LineCap,
-        _: tiny_skia::LineJoin,
-        _: f64,
-        _: PaintOptions,
-    ) {
+impl HighDpiRenderTarget {
+    /// Target for a page of `width_pt` x `height_pt` points at `dpi`.
+    pub fn new(width_pt: f64, height_pt: f64, dpi: f64) -> crate::PdfResult<Self> {
+        let dpi = dpi.max(1.0);
+        let (w, h) = crate::print::px_size(width_pt, height_pt, dpi);
+        Ok(HighDpiRenderTarget {
+            inner: BitmapRenderTarget::new(w, h, dpi)?,
+            dpi,
+        })
     }
-    fn draw_image(
-        &mut self,
-        _: &crate::image::Image,
-        _: &crate::executor::Matrix,
-        _: PaintOptions,
-    ) {
+
+    /// 72 dpi: one pixel per point.
+    pub fn draft(width_pt: f64, height_pt: f64) -> crate::PdfResult<Self> {
+        Self::new(width_pt, height_pt, DRAFT_DPI)
     }
-    fn draw_glyph_bitmap(
-        &mut self,
-        _: &crate::font::GlyphBitmap,
-        _: crate::color::Color,
-        _: PaintOptions,
-    ) {
+
+    /// 150 dpi, suitable for on-screen previews.
+    pub fn screen(width_pt: f64, height_pt: f64) -> crate::PdfResult<Self> {
+        Self::new(width_pt, height_pt, SCREEN_DPI)
+    }
+
+    /// 300 dpi, the usual minimum for offset print.
+    pub fn press(width_pt: f64, height_pt: f64) -> crate::PdfResult<Self> {
+        Self::new(width_pt, height_pt, PRESS_DPI)
+    }
+
+    /// 600 dpi, for high-quality proofs and fine text.
+    pub fn premium(width_pt: f64, height_pt: f64) -> crate::PdfResult<Self> {
+        Self::new(width_pt, height_pt, PREMIUM_DPI)
+    }
+
+    /// Resolution this target was created at.
+    pub fn dpi(&self) -> f64 {
+        self.dpi
+    }
+
+    /// Device pixels per point, to pass as the page scale.
+    pub fn scale(&self) -> f64 {
+        self.dpi / 72.0
+    }
+
+    pub fn into_bitmap(self) -> Bitmap {
+        self.inner.into_bitmap()
     }
 }
 
-/// Stub for Phase 9. Will wrap a `BitmapRenderTarget` with the requested
-/// DPI baked in so callers can produce print-quality output without doing
-/// the multiplication themselves.
-pub struct HighDpiRenderTarget;
+impl RenderTarget for HighDpiRenderTarget {
+    fn width(&self) -> u32 {
+        self.inner.width()
+    }
 
-impl HighDpiRenderTarget {
-    pub fn new(_width: u32, _height: u32, _dpi: f64) -> crate::PdfResult<Self> {
-        Ok(HighDpiRenderTarget)
+    fn height(&self) -> u32 {
+        self.inner.height()
+    }
+
+    fn clip_depth(&self) -> usize {
+        self.inner.clip_depth()
+    }
+
+    fn push_clip(&mut self, path: &crate::executor::Path, even_odd: bool, options: PaintOptions) {
+        self.inner.push_clip(path, even_odd, options)
+    }
+
+    fn pop_clip(&mut self) {
+        self.inner.pop_clip()
+    }
+
+    fn reset_clip(&mut self) {
+        self.inner.reset_clip()
+    }
+
+    fn fill_path(&mut self, path: &crate::executor::Path, color: crate::color::Color, options: PaintOptions) {
+        self.inner.fill_path(path, color, options)
+    }
+
+    fn stroke_path(
+        &mut self,
+        path: &crate::executor::Path,
+        color: crate::color::Color,
+        line_width: f64,
+        cap: tiny_skia::LineCap,
+        join: tiny_skia::LineJoin,
+        miter_limit: f64,
+        options: PaintOptions,
+    ) {
+        self.inner
+            .stroke_path(path, color, line_width, cap, join, miter_limit, options)
+    }
+
+    fn draw_image(&mut self, image: &crate::image::Image, transform: &crate::executor::Matrix, options: PaintOptions) {
+        self.inner.draw_image(image, transform, options)
+    }
+
+    fn draw_glyph_bitmap(&mut self, bitmap: &crate::font::GlyphBitmap, color: crate::color::Color, options: PaintOptions) {
+        self.inner.draw_glyph_bitmap(bitmap, color, options)
     }
 }

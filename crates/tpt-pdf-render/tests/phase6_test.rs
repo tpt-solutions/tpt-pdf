@@ -289,19 +289,71 @@ fn ccitt_decode_rejects_zero_dimensions() {
 }
 
 #[test]
-fn raw_decode_rejects_non_8bit() {
+fn raw_decode_16bit_keeps_high_byte() {
+    let decoder = ImageDecoder;
+    let params = ImageParams {
+        width: 2,
+        height: 1,
+        bits_per_component: 16,
+        color_space: tpt_pdf_render::ColorSpace::DeviceGray,
+        ..Default::default()
+    };
+    let image = decoder
+        .decode(&[0x12, 0x34, 0xAB, 0xCD], ImageFormat::Raw, &params)
+        .expect("16-bit raw decodes");
+    assert_eq!(image.bits_per_component, 8);
+    assert_eq!(image.data, vec![0x12, 0xAB]);
+}
+
+#[test]
+fn raw_decode_unpacks_1_2_4_bit_samples() {
+    let decoder = ImageDecoder;
+    let gray = tpt_pdf_render::ColorSpace::DeviceGray;
+    // 1-bit, 3 pixels wide: 1,0,1 packed MSB-first -> 255,0,255.
+    let one = ImageParams {
+        width: 3,
+        height: 1,
+        bits_per_component: 1,
+        color_space: gray,
+        ..Default::default()
+    };
+    let img = decoder.decode(&[0b1010_0000], ImageFormat::Raw, &one).unwrap();
+    assert_eq!(img.data, vec![255, 0, 255]);
+    // 2-bit, 2 pixels wide: 3,1 -> 255,85.
+    let two = ImageParams {
+        width: 2,
+        height: 1,
+        bits_per_component: 2,
+        color_space: gray,
+        ..Default::default()
+    };
+    let img = decoder.decode(&[0b1101_0000], ImageFormat::Raw, &two).unwrap();
+    assert_eq!(img.data, vec![255, 85]);
+    // 4-bit, 2 pixels wide: 0xF, 0x0 -> 255, 0.
+    let four = ImageParams {
+        width: 2,
+        height: 1,
+        bits_per_component: 4,
+        color_space: gray,
+        ..Default::default()
+    };
+    let img = decoder.decode(&[0xF0], ImageFormat::Raw, &four).unwrap();
+    assert_eq!(img.data, vec![255, 0]);
+}
+
+#[test]
+fn raw_decode_rejects_odd_bit_depth() {
     let decoder = ImageDecoder;
     let params = ImageParams {
         width: 1,
         height: 1,
-        bits_per_component: 16,
+        bits_per_component: 3,
         ..Default::default()
     };
     let err = decoder
-        .decode(&[0, 0], ImageFormat::Raw, &params)
-        .expect_err("16-bit raw should be rejected");
-    let msg = format!("{:?}", err);
-    assert!(msg.contains("16") || msg.contains("Unsupported"));
+        .decode(&[0], ImageFormat::Raw, &params)
+        .expect_err("3-bit raw should be rejected");
+    assert!(format!("{err:?}").contains("3-bit"));
 }
 
 #[test]

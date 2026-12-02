@@ -181,7 +181,7 @@ public final class TptPdf implements AutoCloseable {
      * pages, then call {@link #build()} to seal into a {@link TptPdf}.
      */
     public static final class DocumentBuilder implements AutoCloseable {
-        private final MemorySegment handle;
+        private MemorySegment handle;
 
         private DocumentBuilder(MemorySegment handle) {
             this.handle = handle;
@@ -221,6 +221,10 @@ public final class TptPdf implements AutoCloseable {
                     FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
             try {
                 MemorySegment doc = (MemorySegment) fn.invokeExact(handle);
+                // The native build always consumes the builder (success or
+                // failure), so clear the handle to keep close() from
+                // freeing it a second time.
+                handle = MemorySegment.NULL;
                 if (doc.address() == 0L) {
                     throw new IOException("build returned NULL: " + lastErrorStatic());
                 }

@@ -16,11 +16,11 @@ import (
 
 func callPtr1(fn unsafe.Pointer, a unsafe.Pointer) unsafe.Pointer {
 	r, _, _ := syscall.SyscallN(uintptr(fn), uintptr(a))
-	return unsafe.Pointer(r)
+	return wordPtr(r)
 }
 func callPtr2(fn unsafe.Pointer, a, b unsafe.Pointer) unsafe.Pointer {
 	r, _, _ := syscall.SyscallN(uintptr(fn), uintptr(a), uintptr(b))
-	return unsafe.Pointer(r)
+	return wordPtr(r)
 }
 func callVoid1(fn unsafe.Pointer, a unsafe.Pointer) {
 	_, _, _ = syscall.SyscallN(uintptr(fn), uintptr(a))

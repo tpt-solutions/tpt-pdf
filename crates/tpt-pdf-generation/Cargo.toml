@@ -6,24 +6,29 @@ description = "PDF creation with font embedding, digital signatures, and complia
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+rust-version.workspace = true
+documentation = "https://docs.rs/tpt-pdf-generation"
+readme = "README.md"
+keywords = ["pdf", "pdf-generation", "font-embedding", "digital-signature", "pdfa"]
+categories = ["rendering::data-formats", "cryptography", "encoding"]
 
 [dependencies]
-tpt-pdf-core = { path = "../tpt-pdf-core" }
-tpt-pdf-intelligence = { path = "../tpt-pdf-intelligence" }
+tpt-pdf-core = { path = "../tpt-pdf-core", version = "0.1.0" }
+tpt-pdf-intelligence = { path = "../tpt-pdf-intelligence", version = "0.1.0" }
 lopdf = "0.33"
 thiserror = "1"
 serde = { version = "1", features = ["derive"] }
-rcgen = "0.13"
-x509-cert = "0.2"
 time = { version = "0.3", features = ["formatting"] }
 miniz_oxide = "0.8"
 sha2 = "0.10"
 ttf-parser = "0.25"
 ecdsa = { version = "0.16", features = ["std"] }
-p256 = { version = "0.13", features = ["ecdsa"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "std", "arithmetic"] }
+getrandom = "0.3"
 signature = "2"
 pkcs8 = { version = "0.10", features = ["std"] }
 
 [dev-dependencies]
 tempfile = "3"
+x509-parser = "0.16"
 criterion = { version = "0.5", features = ["html_reports"] }

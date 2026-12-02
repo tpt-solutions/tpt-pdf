@@ -6,6 +6,11 @@ description = "C ABI for the tpt-pdf stack (load/save/extract/render/generate ov
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+rust-version.workspace = true
+documentation = "https://docs.rs/tpt-pdf-capi"
+readme = "README.md"
+keywords = ["pdf", "c-api", "ffi", "cbindgen", "bindings"]
+categories = ["external-ffi-bindings", "api-bindings"]
 links = "tpt_pdf"
 
 [lib]
@@ -13,12 +18,12 @@ name = "tpt_pdf_capi"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
-tpt-pdf-core = { path = "../../../tpt-pdf-core" }
-tpt-pdf-intelligence = { path = "../../../tpt-pdf-intelligence" }
-tpt-pdf-render = { path = "../../../tpt-pdf-render" }
-tpt-pdf-generation = { path = "../../../tpt-pdf-generation" }
+tpt-pdf-core = { path = "../../../tpt-pdf-core", version = "0.1.0" }
+tpt-pdf-intelligence = { path = "../../../tpt-pdf-intelligence", version = "0.1.0" }
+tpt-pdf-render = { path = "../../../tpt-pdf-render", version = "0.1.0" }
+tpt-pdf-generation = { path = "../../../tpt-pdf-generation", version = "0.1.0" }
 lopdf = "0.33"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
-[build-dependencies]
-cbindgen = { version = "0.27", default-features = false }
+# cbindgen is not a crate dependency: build.rs invokes the `cbindgen` binary
+# via std::process::Command, so no MPL-2.0 code is linked or built.

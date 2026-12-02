@@ -13,7 +13,7 @@
 //! structurally invalid PDFs (where pages don't exist in the catalog);
 //! they assume the input has a well-formed `/Pages` tree.
 
-use lopdf::{Dictionary, Object};
+use lopdf::Object;
 use std::collections::BTreeMap;
 
 use crate::error::{PdfError, PdfResult};
@@ -98,11 +98,7 @@ pub fn delete_page(doc: &mut PdfDocument, index: usize) -> PdfResult<()> {
 
     // Remove from the /Kids array of every ancestor that references it.
     let mut current = pages_id;
-    loop {
-        let dict = match inner.get_object(current) {
-            Ok(Object::Dictionary(d)) => d.clone(),
-            _ => break,
-        };
+    while let Ok(Object::Dictionary(dict)) = inner.get_object(current).cloned() {
         let kids = match dict.get(b"Kids") {
             Ok(Object::Array(a)) => a.clone(),
             _ => break,
@@ -205,11 +201,7 @@ pub fn reorder_pages(doc: &mut PdfDocument, new_order: &[usize]) -> PdfResult<()
         .collect();
     // Walk down to the first /Pages dict and rewrite its /Kids array.
     let mut current = pages_id;
-    loop {
-        let dict = match inner.get_object(current) {
-            Ok(Object::Dictionary(d)) => d.clone(),
-            _ => break,
-        };
+    while let Ok(Object::Dictionary(dict)) = inner.get_object(current).cloned() {
         if let Ok(Object::Array(_)) = dict.get(b"Kids") {
             let mut upd = dict;
             upd.set(b"Kids", Object::Array(new_kids.clone()));
@@ -380,7 +372,7 @@ pub fn merge(target: &mut PdfDocument, other: &PdfDocument) -> PdfResult<usize> 
 
     // Map from `other`'s id -> new id in target.
     let mut id_map: BTreeMap<(u32, u16), (u32, u16)> = BTreeMap::new();
-    for (k, _) in other_inner.objects.iter() {
+    for k in other_inner.objects.keys() {
         let new_id = (target_inner.max_id + 1, 0);
         target_inner.max_id += 1;
         id_map.insert(*k, new_id);

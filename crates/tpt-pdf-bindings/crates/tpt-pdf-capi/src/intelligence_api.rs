@@ -273,7 +273,7 @@ pub unsafe extern "C" fn tpt_pdf_document_extract_page_tables(
         }
         if !text_offsets_ptr.is_null() && !text_offsets_len.is_null() {
             let mut buf = offsets;
-            let ptr = buf.as_mut_ptr() as *mut u32;
+            let ptr = buf.as_mut_ptr();
             let len = buf.len();
             std::mem::forget(buf);
             *text_offsets_ptr = ptr;

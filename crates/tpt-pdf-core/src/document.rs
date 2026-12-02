@@ -590,12 +590,8 @@ mod depth_tests {
     fn depth_counts_nested_arrays() {
         // 1000 deep nested arrays → depth 1000.
         let mut buf = Vec::new();
-        for _ in 0..1000 {
-            buf.push(b'[');
-        }
-        for _ in 0..1000 {
-            buf.push(b']');
-        }
+        buf.extend(std::iter::repeat_n(b'[', 1000));
+        buf.extend(std::iter::repeat_n(b']', 1000));
         assert_eq!(max_nesting_depth(&buf), Some(1000));
     }
 }

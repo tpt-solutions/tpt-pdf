@@ -8,28 +8,140 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
 
 jobs:
-  build:
+  lint:
+    # Clippy runs with -D warnings and is NOT disabled. Status on 2026-12-02:
+    # `cargo clippy -p tpt-pdf-core --all-targets --all-features -- -D warnings`
+    # passes. The rest of the workspace could not be checked in that pass
+    # because tpt-pdf-intelligence failed to compile (in-progress edit), and
+    # tpt-pdf-render / tpt-pdf-generation / tpt-pdf-viewer depend on it. Re-run
+    # the workspace clippy and fix any lints rather than relaxing this step.
+    name: fmt, clippy, deny (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked
+      - name: Deny check (licenses, bans, advisories, sources)
+        run: cargo deny check
+
+  test:
+    name: build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --workspace --all-targets
+      - name: Test
+        run: cargo test --workspace --all-targets
+
+  msrv:
+    # MSRV = workspace rust-version in the root Cargo.toml (1.92). It is derived
+    # from the rust-version fields of the locked dependency graph (hayro-jbig2,
+    # hayro-jpeg2000 and hayro-ccitt, enabled by default in tpt-pdf-render, need
+    # 1.92). That derivation has NOT been confirmed by a full build on 1.92.
+    name: MSRV (1.92)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92
+      - uses: Swatinem/rust-cache@v2
+      - name: Check CLI and WASM crates on MSRV
+        run: cargo check -p tpt-pdf-cli -p tpt-pdf-wasm --all-targets
+
+  publish-dry-run:
+    # Only tpt-pdf-core has no internal dependencies, so it is the only crate
+    # whose `cargo publish --dry-run` can pass before anything is on crates.io.
+    # Every other crate depends on tpt-pdf-core (and some on each other) and
+    # fails with "no matching package named `tpt-pdf-core` found" until the
+    # crates are published in order: core, intelligence, render, generation,
+    # viewer, capi, cli, wasm. Add those crates to the dry-run step after each
+    # one is published. `cargo package --list` checks the file set of every
+    # publishable crate without needing the registry.
+    name: publish dry-run (tpt-pdf-core)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install cargo-deny
-        run: cargo install cargo-deny --locked
+      - name: Package file list for every publishable crate
+        run: |
+          for p in tpt-pdf-core tpt-pdf-intelligence tpt-pdf-render tpt-pdf-generation                    tpt-pdf-viewer tpt-pdf-capi tpt-pdf-cli tpt-pdf-wasm; do
+            cargo package --list -p "$p" > /dev/null
+          done
+      - name: Publish dry-run (leaf crate)
+        run: cargo publish --dry-run -p tpt-pdf-core
 
-      - name: Format check
-        run: cargo fmt --all -- --check
-
-      - name: Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
-
-      - name: Build
-        run: cargo build --all-targets --all-features
-
-      - name: Test
-        run: cargo test --all-targets --all-features
-
-      - name: Deny check (licenses, bans, advisories, sources)
-        run: cargo deny check
+  bindings:
+    name: bindings (C, C++, Python, Node, Go, Java)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build C ABI library
+        run: cargo build -p tpt-pdf-capi --release
+      - name: C and C++ smoke tests
+        run: cargo test -p tpt-pdf-capi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python tests
+        env:
+          TPT_PDF_CAPI_PATH: ${{ github.workspace }}/target/release
+        run: |
+          cd crates/tpt-pdf-bindings/python
+          if [ -d tpt_pdf/tests ]; then
+            python -m pip install pytest
+            python -m pytest tpt_pdf/tests
+          else
+            echo "no Python test directory; skipping"
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Node tests
+        working-directory: crates/tpt-pdf-bindings/node
+        env:
+          TPT_PDF_CAPI_PATH: ${{ github.workspace }}/target/release/libtpt_pdf_capi.so
+        run: |
+          npm install --no-audit --no-fund
+          node --test tests/
+      - uses: actions/setup-go@v5
+        with:
+          # The Go module declares its own minimum (`go` line in go.mod).
+          go-version-file: crates/tpt-pdf-bindings/go/tptpdf/go.mod
+      - name: Go tests
+        working-directory: crates/tpt-pdf-bindings/go/tptpdf
+        env:
+          TPT_PDF_CAPI_PATH: ${{ github.workspace }}/target/release/libtpt_pdf_capi.so
+        run: go test ./...
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "22"
+      - name: Java build and smoke test
+        working-directory: crates/tpt-pdf-bindings/java
+        env:
+          TPT_PDF_CAPI_PATH: ${{ github.workspace }}/target/release/libtpt_pdf_capi.so
+        run: |
+          mkdir -p build
+          javac -d build $(find src/main/java -name "*.java")
+          javac -cp build -d build $(find src/test/java -name "*.java")
+          java --enable-native-access=ALL-UNNAMED -cp build com.tpt.pdf.SmokeTest

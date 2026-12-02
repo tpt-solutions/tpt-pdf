@@ -150,7 +150,7 @@ fn collect_triangles(buffers: &lyon_tessellation::VertexBuffers<[f32; 2], u32>) 
     let v = &buffers.vertices;
     let i = &buffers.indices;
     let mut out = Vec::with_capacity(i.len() / 3);
-    for tri in i.chunks_exact(3) {
+    for tri in i.as_chunks::<3>().0.iter() {
         out.push(Triangle {
             p0: v[tri[0] as usize],
             p1: v[tri[1] as usize],
@@ -253,11 +253,6 @@ impl Rasterizer {
         Ok(())
     }
 
-    /// Anti-aliasing is baked into the rasterizer's per-pixel coverage
-    /// computation. Calling this is a no-op kept for API symmetry with the
-    /// Phase 4 plan; future work (e.g. FXAA-style post-filter) can hang off
-    /// here.
-    pub fn anti_alias(&self, _bitmap: &mut Bitmap) {}
 }
 
 /// Functional subset of PDF blend modes per Phase 4 scope.
@@ -467,7 +462,7 @@ mod tests {
         Rasterizer
             .rasterize(&tris, bounds, &mut bmp)
             .expect("rasterize");
-        let idx = ((1 * 20 + 1) * 4) as usize;
+        let idx = ((20 + 1) * 4) as usize;
         assert!(bmp.data[idx] > 200, "got {:?}", &bmp.data[idx..idx + 4]);
         let idx2 = ((19 * 20 + 19) * 4) as usize;
         assert!(bmp.data[idx2] > 240 && bmp.data[idx2 + 1] > 240 && bmp.data[idx2 + 2] > 240);

@@ -68,7 +68,7 @@ impl ComplianceReport {
     /// True if both reports have no errors. Warnings don't fail the
     /// report.
     pub fn is_compliant(&self) -> bool {
-        let pdfa_ok = self.pdfa.as_ref().map_or(true, |r| r.is_valid);
+        let pdfa_ok = self.pdfa.as_ref().is_none_or(|r| r.is_valid);
         self.pdfua.is_valid && pdfa_ok
     }
 
@@ -186,6 +186,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn helper_counts_total_errors_and_warnings() {
         let mut r = ComplianceReport::default();
         r.pdfa = Some(ValidatorSummary {

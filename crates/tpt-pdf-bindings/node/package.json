@@ -10,7 +10,7 @@
     "test": "node --test tests/"
   },
   "dependencies": {
-    "koffi": "^0.1.0"
+    "koffi": "^2.16.4"
   },
   "engines": {
     "node": ">=18.0.0"

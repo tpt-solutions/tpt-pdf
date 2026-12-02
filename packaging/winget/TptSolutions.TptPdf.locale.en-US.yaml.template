@@ -1,0 +1,16 @@
+# TEMPLATE. See TptSolutions.TptPdf.installer.yaml.template for placeholders.
+PackageIdentifier: TptSolutions.TptPdf
+PackageVersion: @VERSION@
+PackageLocale: en-US
+Publisher: TPT Solutions
+PublisherUrl: https://github.com/TPT-Solutions
+PackageName: tpt-pdf
+PackageUrl: https://github.com/TPT-Solutions/tpt-pdf
+License: MIT OR Apache-2.0
+ShortDescription: Inspect, extract, render, check, sign and redact PDF files.
+Tags:
+  - pdf
+  - cli
+  - pdfa
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

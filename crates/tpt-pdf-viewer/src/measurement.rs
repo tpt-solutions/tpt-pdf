@@ -38,11 +38,12 @@ use std::collections::HashMap;
 
 /// Display unit for measurements. The PDF user space itself is always
 /// in points (1/72 in); calibration maps points to a real-world unit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Unit {
     /// PDF points (1 pt = 1/72 in). The "no calibration" unit.
     Point,
     /// SI millimetre.
+    #[default]
     Millimeter,
     /// SI centimetre.
     Centimeter,
@@ -107,12 +108,6 @@ impl Unit {
             }
         }
         value * self.points_in()
-    }
-}
-
-impl Default for Unit {
-    fn default() -> Self {
-        Unit::Millimeter
     }
 }
 
@@ -225,10 +220,14 @@ pub enum Measurement {
         color_rgb: Rgb,
         label: Option<String>,
     },
-    /// Filled area measurement (perimeter is the boundary length).
+    /// Filled area measurement (perimeter is the boundary length). `points`
+    /// is the outer boundary and `holes` are subtracted from its area.
     Area {
         page_1_indexed: usize,
         points: Vec<[f64; 2]>,
+        /// Hole boundaries, subtracted from the outer area.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        holes: Vec<Vec<[f64; 2]>>,
         color_rgb: Rgb,
         label: Option<String>,
     },
@@ -254,9 +253,12 @@ impl Measurement {
                 (dx * dx + dy * dy).sqrt()
             }
             Measurement::Polyline { points, .. } => polyline_length(points, false),
-            Measurement::Perimeter { points, .. } | Measurement::Area { points, .. } => {
-                polyline_length(points, true)
-            }
+            Measurement::Perimeter { points, .. } => polyline_length(points, true),
+            Measurement::Area { points, holes, .. } => holes
+                .iter()
+                .fold(polyline_length(points, true), |acc, ring| {
+                    acc + polyline_length(ring, true)
+                }),
         }
     }
 
@@ -265,7 +267,10 @@ impl Measurement {
     /// exposed via [`Measurement::length_points`].
     pub fn area_points_sq(&self) -> Option<f64> {
         match self {
-            Measurement::Area { points, .. } => Some(polygon_area(points)),
+            Measurement::Area { points, holes, .. } => {
+                let holes: f64 = holes.iter().map(|r| polygon_area(r)).sum();
+                Some(polygon_area(points) - holes)
+            }
             _ => None,
         }
     }
@@ -378,9 +383,20 @@ impl MeasurementSet {
 
     /// Convenience: push a [`Measurement::Area`] from a closed polygon.
     pub fn push_area(&mut self, page_1_indexed: usize, points: Vec<[f64; 2]>) -> usize {
+        self.push_area_rings(page_1_indexed, points, Vec::new())
+    }
+
+    /// Push a [`Measurement::Area`] with hole boundaries.
+    pub fn push_area_rings(
+        &mut self,
+        page_1_indexed: usize,
+        points: Vec<[f64; 2]>,
+        holes: Vec<Vec<[f64; 2]>>,
+    ) -> usize {
         self.push(Measurement::Area {
             page_1_indexed,
             points,
+            holes,
             color_rgb: [0.2, 0.4, 1.0],
             label: None,
         })
@@ -500,9 +516,10 @@ pub enum MeasurementDraft {
 }
 
 /// What kind of measurement to start on the next click.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum MeasurementKind {
     /// Two clicks → segment.
+    #[default]
     Segment,
     /// N clicks → open polyline (commits on Finish).
     Polyline,
@@ -512,10 +529,37 @@ pub enum MeasurementKind {
     Area,
 }
 
-impl Default for MeasurementKind {
-    fn default() -> Self {
-        MeasurementKind::Segment
-    }
+/// Area and perimeter of a closed vector path captured by
+/// [`MeasurementController::click_geometry`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosedPathReading {
+    /// Index of the committed [`Measurement::Area`] in the controller's set.
+    pub index: usize,
+    /// Area in square PDF points.
+    pub area_points_sq: f64,
+    /// Perimeter in PDF points, including the closing edge.
+    pub perimeter_points: f64,
+    /// Area formatted with the active calibration, e.g. `"8.68 in2"`.
+    /// Without a calibration the unit is points.
+    pub area_label: String,
+    /// Perimeter formatted with the active calibration, e.g. `"12.50 in"`.
+    pub perimeter_label: String,
+    /// True when the path contained curves that were flattened to chords.
+    /// See [`ClosedPathHit::approximate`].
+    pub approximate: bool,
+}
+
+/// Result of [`MeasurementController::click_geometry`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum GeometryClick {
+    /// The click captured a closed vector path.
+    ClosedPath(ClosedPathReading),
+    /// The click landed in an unfilled region inside a captured path, such
+    /// as a hole. Nothing is committed and no area is reported.
+    InHole,
+    /// Ordinary click handling. `Some(index)` if this click committed a
+    /// measurement.
+    Click(Option<usize>),
 }
 
 /// Stateful controller the embedder drives: pick a kind, click points
@@ -744,15 +788,12 @@ pub fn to_geojson(set: &MeasurementSet) -> GeoJsonFeatureCollection {
                     measurement_properties(m, set.calibration()),
                 )
             }
-            Measurement::Area { points, .. } => {
-                let mut ring: Vec<[f64; 2]> = points.iter().map(|p| [p[0], p[1]]).collect();
-                if let (Some(first), Some(last)) = (ring.first().copied(), ring.last().copied()) {
-                    if first != last {
-                        ring.push(first);
-                    }
-                }
+            Measurement::Area { points, holes, .. } => {
+                // Polygon rings are the outer boundary followed by holes.
+                let mut rings = vec![closed_ring(points)];
+                rings.extend(holes.iter().map(|h| closed_ring(h)));
                 (
-                    GeoJsonGeometry::Polygon(vec![ring]),
+                    GeoJsonGeometry::Polygon(rings),
                     measurement_properties(m, set.calibration()),
                 )
             }
@@ -767,6 +808,18 @@ pub fn to_geojson(set: &MeasurementSet) -> GeoJsonFeatureCollection {
         type_: "FeatureCollection".into(),
         features,
     }
+}
+
+/// Copy of a boundary with its first vertex repeated at the end, as GeoJSON
+/// rings require.
+fn closed_ring(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut ring = points.to_vec();
+    if let (Some(first), Some(last)) = (ring.first().copied(), ring.last().copied()) {
+        if first != last {
+            ring.push(first);
+        }
+    }
+    ring
 }
 
 fn measurement_properties(m: &Measurement, cal: Option<&Calibration>) -> GeoJsonProperties {
@@ -884,7 +937,10 @@ pub enum GeoJsonValue {
 // Auto-snap (Phase 10.6 completion)
 // =====================================================================
 
-use tpt_pdf_render::{GeometryKind, GeometryPath, PageGeometry, PathSegment};
+use tpt_pdf_render::{GeometryKind, PageGeometry, PathSegment};
+
+#[cfg(test)]
+use tpt_pdf_render::GeometryPath;
 
 /// What a successful snap resolves to.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -938,19 +994,15 @@ impl<'a> AutoSnapper<'a> {
             let pts = vertices_of(&path.segments);
             for &v in &pts {
                 let d = dist2(v, click);
-                if d <= self.tolerance * self.tolerance {
-                    if best_vertex.map_or(true, |(bd, _)| d < bd) {
-                        best_vertex = Some((d, v));
-                    }
+                if d <= self.tolerance * self.tolerance && best_vertex.is_none_or(|(bd, _)| d < bd) {
+                    best_vertex = Some((d, v));
                 }
             }
             for w in pts.windows(2) {
                 if let Some(p) = project_on_segment(click, w[0], w[1]) {
                     let d = dist2(p, click);
-                    if d <= self.tolerance * self.tolerance {
-                        if best_online.map_or(true, |(bd, _)| d < bd) {
-                            best_online = Some((d, p));
-                        }
+                    if d <= self.tolerance * self.tolerance && best_online.is_none_or(|(bd, _)| d < bd) {
+                        best_online = Some((d, p));
                     }
                 }
             }
@@ -1047,6 +1099,55 @@ impl MeasurementController {
             })
             .unwrap_or(point);
         self.click(page_1_indexed, snapped)
+    }
+
+    /// Click that can capture a closed vector path.
+    ///
+    /// When the kind is [`MeasurementKind::Polygon`] or
+    /// [`MeasurementKind::Area`] and no draft is in progress, a click inside
+    /// or within `tolerance` of a closed fill/stroke path in `geom` commits
+    /// that path as a [`Measurement::Area`] and returns its area and
+    /// perimeter as a [`ClosedPathReading`]. Otherwise the click is handled
+    /// exactly like [`MeasurementController::click`].
+    ///
+    /// A click inside a hole of the captured path returns
+    /// [`GeometryClick::InHole`] and commits nothing.
+    ///
+    /// `geom` must be in PDF user space (for example from
+    /// `PageGeometry::to_user_space`). `tolerance` is in points.
+    pub fn click_geometry(
+        &mut self,
+        page_1_indexed: usize,
+        point: [f64; 2],
+        geom: &PageGeometry,
+        tolerance: f64,
+    ) -> GeometryClick {
+        let captures_closed = matches!(self.kind, MeasurementKind::Polygon | MeasurementKind::Area)
+            && matches!(self.draft, MeasurementDraft::None);
+        if captures_closed {
+            if let Some(hit) = closed_path_at(geom, point, tolerance) {
+                if hit.in_hole {
+                    return GeometryClick::InHole;
+                }
+                let cal = self.set.calibration();
+                let unit = cal.map_or(Unit::Point, |c| c.unit);
+                let area_label = format_area(hit.area_points_sq, unit, cal, 2);
+                let perimeter_label = format_length(hit.perimeter_points, unit, cal, 2);
+                let index = self
+                    .set
+                    .push_area_rings(page_1_indexed, hit.points, hit.holes);
+                let reading = ClosedPathReading {
+                    index,
+                    area_label,
+                    perimeter_label,
+                    area_points_sq: hit.area_points_sq,
+                    perimeter_points: hit.perimeter_points,
+                    approximate: hit.approximate,
+                };
+                return GeometryClick::ClosedPath(reading);
+            }
+        }
+        GeometryClick::Click(self.click(page_1_indexed, point))
     }
 
     /// True if the controller is currently inside a click-to-finish
@@ -1148,6 +1249,7 @@ mod tests {
         let m = Measurement::Area {
             page_1_indexed: 1,
             points: vec![[0.0, 0.0], [3.0, 0.0], [3.0, 4.0]],
+            holes: vec![],
             color_rgb: [0.0; 3],
             label: None,
         };
@@ -1157,6 +1259,7 @@ mod tests {
         let sq = Measurement::Area {
             page_1_indexed: 1,
             points: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            holes: vec![],
             color_rgb: [0.0; 3],
             label: None,
         };
@@ -1455,5 +1558,563 @@ mod tests {
         } else {
             panic!("expected Segment measurement");
         }
+    }
+}
+
+// =====================================================================
+// Closed vector paths: area and perimeter under a click
+// =====================================================================
+
+/// Number of chords each cubic Bezier segment is flattened into when a
+/// closed path contains curves. A four-arc circle therefore becomes 128
+/// chords. Measured against the exact circle, its area is within 0.02 %
+/// and its perimeter within 0.01 %. With 8 chords per arc (32 in total)
+/// the area error is 0.6 %, so the count was not reduced.
+const CURVE_CHORDS: usize = 32;
+
+/// A closed region from the page geometry that the user clicked on, with
+/// its boundaries flattened to polygons in PDF user-space points.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosedPathHit {
+    /// Outer boundary vertices in path order (the closing edge is implicit).
+    /// Cubic segments are replaced by [`CURVE_CHORDS`] chords each.
+    pub points: Vec<[f64; 2]>,
+    /// Boundaries that cut area out of the outer one (holes).
+    pub holes: Vec<Vec<[f64; 2]>>,
+    /// Absolute area in square points: outer boundary minus holes.
+    /// Zero when `in_hole` is set.
+    pub area_points_sq: f64,
+    /// Perimeter in points: outer boundary plus holes. Zero when `in_hole`
+    /// is set.
+    pub perimeter_points: f64,
+    /// True when a bounding subpath contained curves flattened to chords.
+    /// The area and perimeter then come from a chord approximation of the
+    /// curves, not the exact Bezier geometry.
+    pub approximate: bool,
+    /// True when the click lies in an unfilled region inside the path, for
+    /// example inside a hole. No area is reported in that case.
+    pub in_hole: bool,
+}
+
+/// Find the smallest closed fill or stroke path that the click lies inside
+/// or within `tolerance` of its outline, and measure its filled region.
+///
+/// A path may hold several closed subpaths. Which parts are filled follows
+/// the path's fill rule: even-odd when `GeometryPath::even_odd` is set,
+/// nonzero winding otherwise. Walking the subpaths that contain the click
+/// from outermost to innermost, each boundary where the fill status flips
+/// is part of the region's boundary. A boundary that turns filling on adds
+/// its area, one that turns it off (a hole) subtracts it. The perimeter sums
+/// the boundaries that flip the status. Subpaths that do not flip it (for
+/// example a same-direction inner subpath under nonzero) are not boundaries.
+///
+/// Open stroke subpaths are ignored. Subpaths that draw before their first
+/// `MoveTo` invalidate the whole path. Clicks on an outline with no subpath
+/// containing the click measure the smallest subpath whose edge is within
+/// `tolerance`.
+pub fn closed_path_at(geom: &PageGeometry, click: [f64; 2], tolerance: f64) -> Option<ClosedPathHit> {
+    let mut best: Option<(f64, ClosedPathHit)> = None;
+    for path in &geom.paths {
+        let filled = match path.kind {
+            GeometryKind::Fill => true,
+            GeometryKind::Stroke => false,
+            GeometryKind::Clip => continue,
+        };
+        let Some(subpaths) = parse_subpaths(&path.segments, filled) else {
+            continue;
+        };
+        let subpaths: Vec<Subpath> = subpaths
+            .into_iter()
+            .filter(|s| s.closed && s.pts.len() >= 3)
+            .collect();
+        if let Some((key, hit)) = resolve_click(&subpaths, click, tolerance, path.even_odd) {
+            if best.as_ref().is_none_or(|(k, _)| key < *k) {
+                best = Some((key, hit));
+            }
+        }
+    }
+    best.map(|(_, hit)| hit)
+}
+
+/// One subpath flattened to a polygon, with its measured properties.
+struct Subpath {
+    pts: Vec<[f64; 2]>,
+    curved: bool,
+    closed: bool,
+    /// Shoelace area, positive when the boundary runs counter-clockwise.
+    signed_area: f64,
+    perimeter: f64,
+}
+
+impl Subpath {
+    /// Winding direction: +1 counter-clockwise, -1 clockwise, 0 degenerate.
+    fn winding(&self) -> i64 {
+        if self.signed_area > 0.0 {
+            1
+        } else if self.signed_area < 0.0 {
+            -1
+        } else {
+            0
+        }
+    }
+}
+
+struct SubpathBuilder {
+    pts: Vec<[f64; 2]>,
+    curved: bool,
+    close_cmd: bool,
+}
+
+impl SubpathBuilder {
+    fn finish(self, filled: bool) -> Subpath {
+        // Fills close every subpath implicitly. Strokes count only subpaths
+        // that were explicitly closed or whose ends meet.
+        let first = self.pts[0];
+        let last = self.pts[self.pts.len() - 1];
+        let closed = filled || self.close_cmd || dist2(first, last) <= f64::EPSILON;
+        let signed_area = shoelace_area(&self.pts);
+        let perimeter = polygon_edges(&self.pts).map(|(a, b)| dist2(a, b).sqrt()).sum();
+        Subpath {
+            pts: self.pts,
+            curved: self.curved,
+            closed,
+            signed_area,
+            perimeter,
+        }
+    }
+}
+
+/// Split a path into its subpaths, flattening cubic segments into chords.
+/// Returns `None` when a drawing operator appears before the first `MoveTo`.
+fn parse_subpaths(segments: &[PathSegment], filled: bool) -> Option<Vec<Subpath>> {
+    let mut out = Vec::new();
+    let mut cur: Option<SubpathBuilder> = None;
+    for s in segments {
+        match *s {
+            PathSegment::MoveTo(x, y) => {
+                if let Some(b) = cur.take() {
+                    out.push(b.finish(filled));
+                }
+                cur = Some(SubpathBuilder {
+                    pts: vec![[x as f64, y as f64]],
+                    curved: false,
+                    close_cmd: false,
+                });
+            }
+            PathSegment::LineTo(x, y) => cur.as_mut()?.pts.push([x as f64, y as f64]),
+            PathSegment::CubicTo(x1, y1, x2, y2, x3, y3) => {
+                // Each segment pushes its end points, so the last vertex is
+                // the current point the curve starts from.
+                let b = cur.as_mut()?;
+                let p0 = *b.pts.last()?;
+                let p1 = [x1 as f64, y1 as f64];
+                let p2 = [x2 as f64, y2 as f64];
+                let p3 = [x3 as f64, y3 as f64];
+                for i in 1..=CURVE_CHORDS {
+                    b.pts.push(cubic_point(p0, p1, p2, p3, i as f64 / CURVE_CHORDS as f64));
+                }
+                b.curved = true;
+            }
+            PathSegment::Close => {
+                if let Some(b) = cur.as_mut() {
+                    b.close_cmd = true;
+                }
+            }
+        }
+    }
+    if let Some(b) = cur.take() {
+        out.push(b.finish(filled));
+    }
+    Some(out)
+}
+
+/// Resolve one path's subpaths against a click. Returns the selection key
+/// (area of the innermost subpath containing the click, used to pick the
+/// smallest path) and the measured hit.
+///
+/// The region measured is the connected filled area that contains the click.
+/// Its outer boundary is the innermost subpath that contains the click and
+/// has unfilled space just outside it. Its holes are the maximal subpaths
+/// inside that boundary whose fill status flips from filled (outside) to
+/// unfilled (inside). Subpaths nested inside a hole are not counted, because
+/// they lie outside the region.
+fn resolve_click(
+    subpaths: &[Subpath],
+    click: [f64; 2],
+    tolerance: f64,
+    even_odd: bool,
+) -> Option<(f64, ClosedPathHit)> {
+    let containing: Vec<usize> = (0..subpaths.len())
+        .filter(|&i| point_in_polygon(click, &subpaths[i].pts))
+        .collect();
+
+    if containing.is_empty() {
+        // Not inside any subpath: a click on an outline measures the smallest
+        // subpath whose edge is within tolerance, as a single boundary.
+        let near = |i: usize| {
+            polygon_edges(&subpaths[i].pts).any(|(a, b)| {
+                project_on_segment(click, a, b).is_some_and(|p| dist2(p, click) <= tolerance * tolerance)
+            })
+        };
+        let i = (0..subpaths.len()).filter(|&i| near(i)).min_by(|&a, &b| {
+            subpaths[a].signed_area.abs().total_cmp(&subpaths[b].signed_area.abs())
+        })?;
+        let s = &subpaths[i];
+        let area = s.signed_area.abs();
+        let hit = ClosedPathHit {
+            points: s.pts.clone(),
+            holes: Vec::new(),
+            area_points_sq: area,
+            perimeter_points: s.perimeter,
+            approximate: s.curved,
+            in_hole: false,
+        };
+        return Some((area, hit));
+    }
+
+    let key = containing
+        .iter()
+        .map(|&i| subpaths[i].signed_area.abs())
+        .fold(f64::INFINITY, f64::min);
+
+    // Innermost first, so chain[k..] are the subpaths enclosing chain[k].
+    let mut chain = containing;
+    chain.sort_by(|&a, &b| subpaths[a].signed_area.abs().total_cmp(&subpaths[b].signed_area.abs()));
+
+    let fill_of = |winding: i64, count: usize| {
+        if even_odd {
+            count % 2 == 1
+        } else {
+            winding != 0
+        }
+    };
+    // Filled status just inside chain[k]. status_in[len] is outside everything.
+    let status_in: Vec<bool> = (0..=chain.len())
+        .map(|k| {
+            let (w, n) = chain[k..]
+                .iter()
+                .fold((0i64, 0usize), |(w, n), &i| (w + subpaths[i].winding(), n + 1));
+            fill_of(w, n)
+        })
+        .collect();
+
+    if !status_in[0] {
+        // Innermost containing subpath is unfilled: the click is in a hole.
+        let s = &subpaths[chain[0]];
+        let hit = ClosedPathHit {
+            points: s.pts.clone(),
+            holes: Vec::new(),
+            area_points_sq: 0.0,
+            perimeter_points: 0.0,
+            approximate: s.curved,
+            in_hole: true,
+        };
+        return Some((key, hit));
+    }
+
+    // The first filled-to-unfilled step going outward bounds the region.
+    let k = (0..chain.len()).find(|&k| status_in[k] && !status_in[k + 1])?;
+    let outer = &subpaths[chain[k]];
+    let outer_idx = chain[k];
+
+    // Holes: subpaths inside the outer boundary whose region just outside is
+    // filled and whose region just inside is unfilled.
+    let mut candidates = Vec::new();
+    for x in 0..subpaths.len() {
+        if x == outer_idx || chain.contains(&x) {
+            continue;
+        }
+        let xs = &subpaths[x];
+        let enclosing: Vec<usize> = (0..subpaths.len())
+            .filter(|&j| j != x && point_in_polygon(xs.pts[0], &subpaths[j].pts))
+            .collect();
+        if !enclosing.contains(&outer_idx) {
+            continue;
+        }
+        let w: i64 = enclosing.iter().map(|&j| subpaths[j].winding()).sum();
+        let outside = fill_of(w, enclosing.len());
+        let inside = fill_of(w + xs.winding(), enclosing.len() + 1);
+        if outside && !inside {
+            candidates.push(x);
+        }
+    }
+    // Keep only the maximal candidates; a hole inside another hole is outside
+    // the region already.
+    let holes: Vec<usize> = candidates
+        .iter()
+        .copied()
+        .filter(|&x| {
+            !candidates
+                .iter()
+                .any(|&y| y != x && point_in_polygon(subpaths[x].pts[0], &subpaths[y].pts))
+        })
+        .collect();
+
+    let mut area = outer.signed_area.abs();
+    let mut perimeter = outer.perimeter;
+    let mut approximate = outer.curved;
+    let mut hole_rings = Vec::with_capacity(holes.len());
+    for &x in &holes {
+        let h = &subpaths[x];
+        area -= h.signed_area.abs();
+        perimeter += h.perimeter;
+        approximate |= h.curved;
+        hole_rings.push(h.pts.clone());
+    }
+    let hit = ClosedPathHit {
+        points: outer.pts.clone(),
+        holes: hole_rings,
+        area_points_sq: area.max(0.0),
+        perimeter_points: perimeter,
+        approximate,
+        in_hole: false,
+    };
+    Some((key, hit))
+}
+
+/// Point at parameter `t` on the cubic Bezier `p0..p3`.
+fn cubic_point(p0: [f64; 2], p1: [f64; 2], p2: [f64; 2], p3: [f64; 2], t: f64) -> [f64; 2] {
+    let mt = 1.0 - t;
+    let a = mt * mt * mt;
+    let b = 3.0 * mt * mt * t;
+    let c = 3.0 * mt * t * t;
+    let d = t * t * t;
+    [
+        a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0],
+        a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1],
+    ]
+}
+
+/// Edges of the polygon, including the closing edge from last to first.
+fn polygon_edges(pts: &[[f64; 2]]) -> impl Iterator<Item = ([f64; 2], [f64; 2])> + '_ {
+    (0..pts.len()).map(move |i| (pts[i], pts[(i + 1) % pts.len()]))
+}
+
+fn shoelace_area(pts: &[[f64; 2]]) -> f64 {
+    polygon_edges(pts)
+        .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
+        .sum::<f64>()
+        / 2.0
+}
+
+/// Even-odd ray-casting point-in-polygon test.
+fn point_in_polygon(p: [f64; 2], pts: &[[f64; 2]]) -> bool {
+    let mut inside = false;
+    for (a, b) in polygon_edges(pts) {
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            let x_cross = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+            if p[0] < x_cross {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+#[cfg(test)]
+mod closed_path_tests {
+    use super::*;
+    use tpt_pdf_render::PathSegment;
+
+    fn geom(paths: Vec<tpt_pdf_render::GeometryPath>) -> PageGeometry {
+        PageGeometry {
+            paths,
+            pixel_width: 612,
+            pixel_height: 792,
+            media_box: [0.0, 0.0, 612.0, 792.0],
+            dpi: 72.0,
+        }
+    }
+
+    fn rect_path(kind: GeometryKind, x0: f32, y0: f32, x1: f32, y1: f32) -> tpt_pdf_render::GeometryPath {
+        tpt_pdf_render::GeometryPath {
+            segments: vec![
+                PathSegment::MoveTo(x0, y0),
+                PathSegment::LineTo(x1, y0),
+                PathSegment::LineTo(x1, y1),
+                PathSegment::LineTo(x0, y1),
+                PathSegment::Close,
+            ],
+            kind,
+            even_odd: false,
+            color: None,
+        }
+    }
+
+    #[test]
+    fn rectangle_area_and_perimeter() {
+        let g = geom(vec![rect_path(GeometryKind::Fill, 0.0, 0.0, 10.0, 4.0)]);
+        let hit = closed_path_at(&g, [5.0, 2.0], 1.0).expect("inside the rectangle");
+        assert!((hit.area_points_sq - 40.0).abs() < 1e-9);
+        assert!((hit.perimeter_points - 28.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn click_outside_misses() {
+        let g = geom(vec![rect_path(GeometryKind::Fill, 0.0, 0.0, 10.0, 4.0)]);
+        assert!(closed_path_at(&g, [50.0, 50.0], 1.0).is_none());
+    }
+
+    #[test]
+    fn stroke_outline_is_hit_within_tolerance() {
+        let g = geom(vec![rect_path(GeometryKind::Stroke, 0.0, 0.0, 10.0, 4.0)]);
+        // 0.5 points outside the bottom edge, inside tolerance.
+        assert!(closed_path_at(&g, [5.0, -0.5], 1.0).is_some());
+        // Same point with tolerance too small.
+        assert!(closed_path_at(&g, [5.0, -0.5], 0.1).is_none());
+    }
+
+    #[test]
+    fn smallest_enclosing_path_wins() {
+        let g = geom(vec![
+            rect_path(GeometryKind::Fill, 0.0, 0.0, 100.0, 100.0),
+            rect_path(GeometryKind::Fill, 40.0, 40.0, 60.0, 60.0),
+        ]);
+        let hit = closed_path_at(&g, [50.0, 50.0], 1.0).unwrap();
+        assert!((hit.area_points_sq - 400.0).abs() < 1e-9);
+    }
+
+    /// Circle of radius `r` centred on `(cx, cy)` from four cubic arcs.
+    fn circle_path(kind: GeometryKind, cx: f32, cy: f32, r: f32) -> tpt_pdf_render::GeometryPath {
+        const K: f32 = 0.552_284_8;
+        let k = K * r;
+        tpt_pdf_render::GeometryPath {
+            segments: vec![
+                PathSegment::MoveTo(cx + r, cy),
+                PathSegment::CubicTo(cx + r, cy + k, cx + k, cy + r, cx, cy + r),
+                PathSegment::CubicTo(cx - k, cy + r, cx - r, cy + k, cx - r, cy),
+                PathSegment::CubicTo(cx - r, cy - k, cx - k, cy - r, cx, cy - r),
+                PathSegment::CubicTo(cx + k, cy - r, cx + r, cy - k, cx + r, cy),
+                PathSegment::Close,
+            ],
+            kind,
+            even_odd: false,
+            color: None,
+        }
+    }
+
+    #[test]
+    fn curved_closed_path_is_flattened_and_marked_approximate() {
+        let r = 50.0;
+        let g = geom(vec![circle_path(GeometryKind::Fill, 100.0, 100.0, 50.0)]);
+        let hit = closed_path_at(&g, [100.0, 100.0], 1.0).expect("centre of the circle");
+        assert!(hit.approximate);
+        // Four cubic arcs x CURVE_CHORDS chords = n vertices. A regular n-gon
+        // inscribed in radius r has area (n/2) r^2 sin(2 pi / n) and
+        // perimeter n 2r sin(pi / n).
+        let n = (4 * CURVE_CHORDS) as f64;
+        let area = 0.5 * n * r * r * (2.0 * std::f64::consts::PI / n).sin();
+        let perimeter = n * 2.0 * r * (std::f64::consts::PI / n).sin();
+        assert!((hit.area_points_sq / area - 1.0).abs() < 1e-3, "area {}", hit.area_points_sq);
+        assert!(
+            (hit.perimeter_points / perimeter - 1.0).abs() < 1e-3,
+            "perimeter {}",
+            hit.perimeter_points
+        );
+    }
+
+    #[test]
+    fn line_only_path_is_not_approximate() {
+        let g = geom(vec![rect_path(GeometryKind::Fill, 0.0, 0.0, 10.0, 4.0)]);
+        assert!(!closed_path_at(&g, [5.0, 2.0], 1.0).unwrap().approximate);
+    }
+
+    /// Closed subpath through `points`.
+    fn ring(points: &[(f32, f32)]) -> Vec<PathSegment> {
+        let mut segs = vec![PathSegment::MoveTo(points[0].0, points[0].1)];
+        segs.extend(points[1..].iter().map(|&(x, y)| PathSegment::LineTo(x, y)));
+        segs.push(PathSegment::Close);
+        segs
+    }
+
+    /// 10 x 10 square at the origin with a 4 x 4 hole at (3, 3).
+    fn square_with_hole(even_odd: bool, hole_reversed: bool) -> PageGeometry {
+        let outer = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let mut hole = [(3.0, 3.0), (7.0, 3.0), (7.0, 7.0), (3.0, 7.0)];
+        if hole_reversed {
+            hole.reverse();
+        }
+        let mut segments = ring(&outer);
+        segments.extend(ring(&hole));
+        geom(vec![tpt_pdf_render::GeometryPath {
+            segments,
+            kind: GeometryKind::Fill,
+            even_odd,
+            color: None,
+        }])
+    }
+
+    #[test]
+    fn hole_is_subtracted_from_the_ring() {
+        // Opposite winding under nonzero, so the hole cuts the fill.
+        let g = square_with_hole(false, true);
+        let hit = closed_path_at(&g, [1.0, 1.0], 1.0).expect("in the ring");
+        assert!(!hit.in_hole);
+        assert!((hit.area_points_sq - 84.0).abs() < 1e-9, "100 - 16");
+        assert!((hit.perimeter_points - 56.0).abs() < 1e-9, "40 + 16");
+        assert_eq!(hit.holes.len(), 1);
+    }
+
+    #[test]
+    fn click_inside_hole_reports_in_hole() {
+        let g = square_with_hole(false, true);
+        let hit = closed_path_at(&g, [5.0, 5.0], 1.0).expect("in the hole");
+        assert!(hit.in_hole);
+        assert_eq!(hit.area_points_sq, 0.0);
+    }
+
+    #[test]
+    fn even_odd_cuts_hole_with_same_winding() {
+        let g = square_with_hole(true, false);
+        let ring_hit = closed_path_at(&g, [1.0, 1.0], 1.0).unwrap();
+        assert!((ring_hit.area_points_sq - 84.0).abs() < 1e-9);
+        assert!(closed_path_at(&g, [5.0, 5.0], 1.0).unwrap().in_hole);
+    }
+
+    #[test]
+    fn nonzero_same_winding_inner_is_filled_not_a_hole() {
+        let g = square_with_hole(false, false);
+        let hit = closed_path_at(&g, [5.0, 5.0], 1.0).unwrap();
+        assert!(!hit.in_hole);
+        assert!((hit.area_points_sq - 100.0).abs() < 1e-9);
+        assert!((hit.perimeter_points - 40.0).abs() < 1e-9);
+        assert!(hit.holes.is_empty());
+    }
+
+    #[test]
+    fn disjoint_subpaths_report_only_the_clicked_one() {
+        let segments = [
+            ring(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+            ring(&[(20.0, 20.0), (30.0, 20.0), (30.0, 25.0), (20.0, 25.0)]),
+        ]
+        .concat();
+        let g = geom(vec![tpt_pdf_render::GeometryPath {
+            segments,
+            kind: GeometryKind::Fill,
+            even_odd: false,
+            color: None,
+        }]);
+        let a = closed_path_at(&g, [5.0, 5.0], 1.0).unwrap();
+        assert!((a.area_points_sq - 100.0).abs() < 1e-9);
+        assert!((a.perimeter_points - 40.0).abs() < 1e-9);
+        let b = closed_path_at(&g, [25.0, 22.0], 1.0).unwrap();
+        assert!((b.area_points_sq - 50.0).abs() < 1e-9);
+        assert!((b.perimeter_points - 30.0).abs() < 1e-9);
+        assert!(b.holes.is_empty());
+    }
+
+    #[test]
+    fn open_stroke_is_not_closed() {
+        let open = tpt_pdf_render::GeometryPath {
+            segments: vec![
+                PathSegment::MoveTo(0.0, 0.0),
+                PathSegment::LineTo(10.0, 0.0),
+                PathSegment::LineTo(10.0, 10.0),
+            ],
+            kind: GeometryKind::Stroke,
+            even_odd: false,
+            color: None,
+        };
+        assert!(closed_path_at(&geom(vec![open]), [5.0, 5.0], 1.0).is_none());
     }
 }

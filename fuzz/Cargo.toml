@@ -1,0 +1,31 @@
+[package]
+name = "tpt-pdf-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tpt-pdf-core = { path = "../crates/tpt-pdf-core" }
+tpt-pdf-intelligence = { path = "../crates/tpt-pdf-intelligence" }
+
+[[bin]]
+name = "xref_loader"
+path = "fuzz_targets/xref_loader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "content_stream"
+path = "fuzz_targets/content_stream.rs"
+test = false
+doc = false
+bench = false
+
+# Separate workspace: cargo-fuzz builds this crate on its own, so it must not
+# be a member of the root workspace.
+[workspace]

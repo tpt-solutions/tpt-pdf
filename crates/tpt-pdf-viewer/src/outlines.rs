@@ -42,8 +42,7 @@ pub fn outlines(doc: &PdfDocument) -> Vec<OutlineEntry> {
 }
 
 fn catalog_dict(inner: &lopdf::Document) -> Option<lopdf::Dictionary> {
-    let trailer = inner.trailer.clone();
-    let trailer_dict: lopdf::Dictionary = trailer.into();
+    let trailer_dict: lopdf::Dictionary = inner.trailer.clone();
     let root_ref = match trailer_dict.get(b"Root") {
         Ok(r) => r.clone(),
         Err(_) => return None,
@@ -75,7 +74,7 @@ fn walk_node(
             .ok()
             .and_then(|o| match o {
                 lopdf::Object::String(bytes, _) => {
-                    Some(String::from_utf8_lossy(&bytes).into_owned())
+                    Some(String::from_utf8_lossy(bytes).into_owned())
                 }
                 lopdf::Object::Name(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
                 _ => None,

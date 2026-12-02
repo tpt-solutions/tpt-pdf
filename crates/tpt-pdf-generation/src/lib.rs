@@ -20,14 +20,17 @@
 //!
 //! Errors are surfaced as [`tpt_pdf_core::PdfError::Generation`].
 
+mod afm;
 mod builder;
 mod compliance;
+mod der;
 mod embedder;
 mod font_program;
 pub mod preflight;
 mod signer;
 pub mod signatures;
 mod structtree;
+mod type1;
 pub mod watermark;
 
 pub use builder::{

@@ -46,7 +46,7 @@ pub mod pages;
 pub mod redact;
 pub mod xref;
 
-pub use compression::{decode_stream, encode_stream};
+pub use compression::{decode_stream, encode_stream, encode_stream_with_level};
 pub use document::{Catalog, Page, PdfDocument, ResourceDictionary};
 pub use encryption::{
     aes128_cbc_decrypt, aes128_cbc_encrypt, decrypt_document, encrypt_document, rc4_encrypt,

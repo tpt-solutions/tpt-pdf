@@ -416,14 +416,15 @@ mod tests {
     #[test]
     fn moveto_then_rlineto_produces_segments() {
         // 10 20 rmoveto, 30 0 rlineto, endchar
-        let mut cs = vec![];
-        cs.push(149); // 10
-        cs.push(159); // 20
-        cs.push(21); // rmoveto
-        cs.push(169); // 30
-        cs.push(139); // 0
-        cs.push(5); // rlineto
-        cs.push(14); // endchar
+        let cs = [
+            149u8, // 10
+            159,   // 20
+            21,    // rmoveto
+            169,   // 30
+            139,   // 0
+            5,     // rlineto
+            14,    // endchar
+        ];
         let out = interpret_cff_charstring(&cs, &Matrix::IDENTITY).expect("interp");
         assert_eq!(out.segments.len(), 2);
         matches!(out.segments[0], OutlineSegment::MoveTo(_, _));
@@ -436,11 +437,7 @@ mod tests {
         let mut cs = vec![];
         for &v in &[10.0_f32, 0.0, 5.0, 5.0, 0.0, 10.0] {
             // Encode small integers via b0 in 32..246 range.
-            if v >= 0.0 {
-                cs.push((139.0 + v) as u8);
-            } else {
-                cs.push((139.0 + v) as u8);
-            }
+            cs.push((139.0 + v) as u8);
         }
         cs.push(8); // rrcurveto
         cs.push(14); // endchar

@@ -128,13 +128,13 @@ pub fn run_preflight(doc: &PdfDocument, config: &PreflightConfig) -> PdfResult<P
             _ => continue,
         };
 
-        check_fonts(&page_dict, &available_fonts, page_num, &mut report);
+        check_fonts(page_dict, &available_fonts, page_num, &mut report);
         if config.strict_cmyk {
-            check_color_spaces(&page_dict, page_num, &mut report);
+            check_color_spaces(page_dict, page_num, &mut report);
         }
-        let (page_w_pt, page_h_pt) = media_box(&page_dict);
+        let (page_w_pt, page_h_pt) = media_box(page_dict);
         let page_max = page_w_pt.max(page_h_pt);
-        check_images(inner, &page_dict, page_num, page_max, config.min_image_ppi, &mut report);
+        check_images(inner, page_dict, page_num, page_max, config.min_image_ppi, &mut report);
     }
 
     Ok(report)
@@ -336,7 +336,7 @@ fn check_images(
             // PPI estimate: assume the image fills the page's largest
             // dimension. (We can't know the displayed size without
             // rendering, so this is an upper bound on the PPI.)
-            let ppi = ((w as f64).max(h as f64) / page_max_dim_pt) * 72.0;
+            let ppi = (w.max(h) / page_max_dim_pt) * 72.0;
             if (ppi as u32) < min_ppi {
                 report.issues.push(PreflightIssue {
                     page_1_indexed: page_num,

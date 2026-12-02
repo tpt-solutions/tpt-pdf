@@ -16,11 +16,88 @@
 //!
 //! The intention here is the minimum that every PDF consumer will accept;
 //! nothing exotic (no vertical writing, no CFF fonts, no CIDToGIDMap stream).
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use lopdf::{Dictionary, Object, Stream};
 
 use crate::PdfResult;
+
+/// FontDescriptor `/Flags` bit 1: fixed pitch.
+pub(crate) const FLAG_FIXED_PITCH: u32 = 1 << 0;
+/// FontDescriptor `/Flags` bit 3: symbolic (font has its own encoding).
+pub(crate) const FLAG_NONSYMBOLIC: u32 = 1 << 5;
+/// FontDescriptor `/Flags` bit 7: italic.
+pub(crate) const FLAG_ITALIC: u32 = 1 << 6;
+
+/// FontDescriptor metrics in PDF glyph space (1000 units per em).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DescriptorMetrics {
+    pub font_bbox: [i64; 4],
+    pub ascent: i64,
+    pub descent: i64,
+    pub cap_height: i64,
+    pub italic_angle: f64,
+    pub stem_v: i64,
+    pub flags: u32,
+}
+
+/// Scale a value in font units to the PDF 1000-unit glyph space.
+pub(crate) fn scale_to_1000(value: f64, units_per_em: f64) -> i64 {
+    (value * 1000.0 / units_per_em).round() as i64
+}
+
+/// Read FontDescriptor metrics from a TrueType or OpenType program.
+///
+/// Sources (via `ttf-parser`):
+/// * `FontBBox`: `head` xMin/yMin/xMax/yMax.
+/// * `Ascent` / `Descent`: `OS/2` typo metrics when `USE_TYPO_METRICS` is set,
+///   otherwise `hhea` ascender/descender.
+/// * `CapHeight`: `OS/2` `sCapHeight` (version 2+). Falls back to 700 when the
+///   table is absent or too old to carry it.
+/// * `ItalicAngle`: `post` italicAngle.
+/// * `Flags`: nonsymbolic, plus fixed pitch (`post` isFixedPitch) and italic
+///   (`OS/2` fsSelection / `head` style) bits. Serif and script classification
+///   is not derived from the font and is never set.
+/// * `StemV`: not stored in TrueType files. Estimated from the `OS/2` weight
+///   class (120 at weight 600 and above, otherwise 80). This is a heuristic.
+///
+/// Returns `None` when the bytes cannot be parsed or `unitsPerEm` is zero.
+pub(crate) fn truetype_descriptor_metrics(font_bytes: &[u8]) -> Option<DescriptorMetrics> {
+    let face = ttf_parser::Face::parse(font_bytes, 0).ok()?;
+    let upem = f64::from(face.units_per_em());
+    if upem <= 0.0 {
+        return None;
+    }
+    let bbox = face.global_bounding_box();
+    let scale = |v: f64| scale_to_1000(v, upem);
+    let ascent = scale(f64::from(face.ascender()));
+    let cap_height = face
+        .capital_height()
+        .map(|v| scale(f64::from(v)))
+        .unwrap_or(700);
+    let mut flags = FLAG_NONSYMBOLIC;
+    if face.is_monospaced() {
+        flags |= FLAG_FIXED_PITCH;
+    }
+    if face.is_italic() {
+        flags |= FLAG_ITALIC;
+    }
+    let stem_v = if face.weight().to_number() >= 600 { 120 } else { 80 };
+    Some(DescriptorMetrics {
+        font_bbox: [
+            scale(f64::from(bbox.x_min)),
+            scale(f64::from(bbox.y_min)),
+            scale(f64::from(bbox.x_max)),
+            scale(f64::from(bbox.y_max)),
+        ],
+        ascent,
+        descent: scale(f64::from(face.descender())),
+        cap_height,
+        italic_angle: f64::from(face.italic_angle()),
+        stem_v,
+        flags,
+    })
+}
 
 /// One glyph in a font program, identified by GID (TrueType glyph index).
 #[derive(Debug, Clone, Copy)]
@@ -97,27 +174,33 @@ pub fn embed_true_type(
     doc.objects
         .insert(font_file_id, Object::Stream(font_file_stream));
 
-    // FontDescriptor
+    // FontDescriptor. Metrics come from the program's head/hhea/OS2/post
+    // tables when they can be parsed; otherwise the fallback values below.
+    let metrics = truetype_descriptor_metrics(&program.font_bytes).unwrap_or(DescriptorMetrics {
+        font_bbox: [0; 4],
+        ascent: 800,
+        descent: -200,
+        cap_height: 700,
+        italic_angle: 0.0,
+        stem_v: 80,
+        flags: FLAG_NONSYMBOLIC,
+    });
     let mut font_descriptor = Dictionary::new();
     font_descriptor.set(b"Type", Object::Name(b"FontDescriptor".to_vec()));
     font_descriptor.set(
         b"FontName",
         Object::Name(program.base_font.as_bytes().to_vec()),
     );
-    font_descriptor.set(b"Flags", Object::Integer(0x20)); // bit 5: Nonsymbolic
-    font_descriptor.set(b"FontBBox", Object::Array(vec![Object::Real(0.0); 4]));
-    font_descriptor.set(b"ItalicAngle", Object::Real(0.0));
-    font_descriptor.set(b"Ascent", Object::Real(800.0));
-    font_descriptor.set(b"Descent", Object::Real(-200.0));
+    font_descriptor.set(b"Flags", Object::Integer(i64::from(metrics.flags)));
     font_descriptor.set(
-        b"CapHeight",
-        Object::Real(if program.glyphs.is_empty() {
-            0.0
-        } else {
-            700.0
-        }),
+        b"FontBBox",
+        Object::Array(metrics.font_bbox.iter().map(|v| Object::Integer(*v)).collect()),
     );
-    font_descriptor.set(b"StemV", Object::Real(80.0));
+    font_descriptor.set(b"ItalicAngle", Object::Real(metrics.italic_angle as f32));
+    font_descriptor.set(b"Ascent", Object::Integer(metrics.ascent));
+    font_descriptor.set(b"Descent", Object::Integer(metrics.descent));
+    font_descriptor.set(b"CapHeight", Object::Integer(metrics.cap_height));
+    font_descriptor.set(b"StemV", Object::Integer(metrics.stem_v));
     font_descriptor.set(b"FontFile2", Object::Reference(font_file_id));
     doc.objects
         .insert(font_descriptor_id, Object::Dictionary(font_descriptor));
@@ -137,25 +220,27 @@ pub fn embed_true_type(
     );
     cid_font.set(b"CIDToGIDMap", Object::Name(b"Identity".to_vec()));
     cid_font.set(b"DW", Object::Integer(1000));
-    let widths: Vec<Object> = program
-        .glyphs
-        .iter()
-        .map(|g| Object::Integer(g.gid as i64))
-        .collect();
     // /W takes an array of either [c [w1 w2 ...]] or [c1 c2 w]. For Identity
     // CIDToGIDMap, we list one (cid, width) pair per glyph, which every PDF
-    // consumer supports.
-    let mut w_array: Vec<Object> = Vec::with_capacity(widths.len() * 2);
-    let mut unique_widths: BTreeSet<(u16, u16)> = BTreeSet::new();
-    // Synthesise a default width of 600 (10pt at 1000 units/em) per glyph so
-    // we don't have to query the font. PDF viewers are happy to read it from
-    // the embedded font on the fly.
+    // consumer supports. Widths come from the program's hmtx table; glyphs
+    // that cannot be read fall back to 600 (0.6 em).
+    let face = ttf_parser::Face::parse(&program.font_bytes, 0).ok();
+    let mut w_array: Vec<Object> = Vec::with_capacity(program.glyphs.len() * 2);
+    let mut unique_widths: BTreeMap<u16, i64> = BTreeMap::new();
     for g in &program.glyphs {
-        unique_widths.insert((g.gid, 600));
+        let w = face
+            .as_ref()
+            .and_then(|f| {
+                let upem = f64::from(f.units_per_em());
+                let advance = f.glyph_hor_advance(ttf_parser::GlyphId(g.gid))?;
+                (upem > 0.0).then(|| scale_to_1000(f64::from(advance), upem))
+            })
+            .unwrap_or(600);
+        unique_widths.insert(g.gid, w);
     }
     for (gid, w) in &unique_widths {
         w_array.push(Object::Integer(*gid as i64));
-        w_array.push(Object::Integer(*w as i64));
+        w_array.push(Object::Integer(*w));
     }
     cid_font.set(b"W", Object::Array(w_array));
     doc.objects.insert(cid_font_id, Object::Dictionary(cid_font));
@@ -326,6 +411,59 @@ mod tests {
         } else {
             panic!("to_unicode not a stream");
         }
+    }
+
+    fn system_font() -> Option<Vec<u8>> {
+        [
+            "C:/Windows/Fonts/arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ]
+        .iter()
+        .find_map(|p| std::fs::read(p).ok())
+    }
+
+    #[test]
+    fn descriptor_metrics_are_scaled_to_1000_units() {
+        let Some(bytes) = system_font() else {
+            eprintln!("skipping descriptor_metrics_are_scaled_to_1000_units: no system TrueType font");
+            return;
+        };
+        let m = truetype_descriptor_metrics(&bytes).expect("parse system font");
+        assert!(m.font_bbox[2] > m.font_bbox[0] && m.font_bbox[3] > m.font_bbox[1]);
+        assert!(m.ascent > 0 && m.ascent <= 1500, "ascent {}", m.ascent);
+        assert!(m.descent < 0 && m.descent >= -1000, "descent {}", m.descent);
+        assert!((400..=900).contains(&m.cap_height), "cap height {}", m.cap_height);
+        assert_ne!(m.flags & FLAG_NONSYMBOLIC, 0);
+        assert!(m.stem_v == 80 || m.stem_v == 120);
+    }
+
+    #[test]
+    fn embedded_widths_come_from_hmtx() {
+        let Some(bytes) = system_font() else {
+            eprintln!("skipping embedded_widths_come_from_hmtx: no system TrueType font");
+            return;
+        };
+        let face = ttf_parser::Face::parse(&bytes, 0).expect("parse");
+        let gid = face.glyph_index('i').expect("glyph i").0;
+        let mut doc = lopdf::Document::with_version("1.7");
+        let mut next_id = 1u32;
+        let program = FontProgram {
+            font_bytes: bytes.clone(),
+            glyphs: vec![EmbeddedGlyph { gid, unicode: 'i' as u32 }],
+            base_font: "Test".to_string(),
+        };
+        let objs = embed_true_type(&mut doc, &mut next_id, &program).expect("embed");
+        let Some(Object::Dictionary(cid)) = doc.objects.get(&objs.cid_font) else {
+            panic!("cid font missing");
+        };
+        let w = cid.get(b"W").unwrap().as_array().unwrap();
+        assert_eq!(w[0].as_i64().unwrap(), i64::from(gid));
+        let expected = scale_to_1000(
+            f64::from(face.glyph_hor_advance(ttf_parser::GlyphId(gid)).unwrap()),
+            f64::from(face.units_per_em()),
+        );
+        assert_eq!(w[1].as_i64().unwrap(), expected);
     }
 
     #[test]

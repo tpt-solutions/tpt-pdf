@@ -1,0 +1,52 @@
+[package]
+name = "tpt-pdf-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Command-line tool for inspecting, extracting, rendering, signing, checking and redacting PDFs"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+documentation = "https://docs.rs/tpt-pdf-cli"
+readme = "README.md"
+keywords = ["pdf", "cli", "pdfa", "redaction", "extract"]
+categories = ["command-line-utilities", "parser-implementations"]
+
+[[bin]]
+name = "tpt-pdf"
+path = "src/main.rs"
+
+[features]
+default = ["ocr"]
+# Use the Tesseract CLI for OCR when it is installed. Without it, scanned
+# pages simply yield no text and the CLI says so.
+ocr = ["tpt-pdf-viewer/ocr-tesseract"]
+
+[dependencies]
+tpt-pdf-core = { path = "../tpt-pdf-core", version = "0.1.0" }
+tpt-pdf-intelligence = { path = "../tpt-pdf-intelligence", version = "0.1.0" }
+tpt-pdf-render = { path = "../tpt-pdf-render", version = "0.1.0" }
+tpt-pdf-generation = { path = "../tpt-pdf-generation", version = "0.1.0" }
+tpt-pdf-viewer = { path = "../tpt-pdf-viewer", version = "0.1.0" }
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+serde_json = "1"
+lopdf = "0.33"
+flate2 = { version = "1", default-features = false, features = ["miniz_oxide"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/tpt-pdf-{ target }{ archive-suffix }"
+bin-dir = "tpt-pdf-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-fmt = "zip"
+
+[package.metadata.docs.rs]
+all-features = true

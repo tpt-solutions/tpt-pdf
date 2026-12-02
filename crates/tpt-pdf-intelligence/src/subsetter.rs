@@ -27,7 +27,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub struct FontSubsetter {
     pub include_standard_glyphs: bool,
-    #[allow(dead_code)]
+    /// When true, the `GSUB`, `GPOS` and `GDEF` layout tables are dropped from
+    /// the output instead of being copied verbatim. This shrinks the font, but
+    /// removes OpenType shaping (ligatures, kerning). That is safe for PDF
+    /// embedding, where glyphs are positioned by the PDF content stream.
     pub drop_unused_layout: bool,
 }
 
@@ -65,7 +68,7 @@ impl FontSubsetter {
     ) -> crate::PdfResult<Vec<u8>> {
         let plan = SubsetPlan::compute(font_data, used_codepoints)?;
         let builder = TtfBuilder::new();
-        builder.write_subset(&plan, font_data)
+        builder.write_subset(&plan, font_data, self.drop_unused_layout)
     }
 }
 
@@ -140,8 +143,8 @@ impl SubsetPlan {
         let mut hmtx: Vec<(u16, i16)> = Vec::with_capacity(num_glyphs as usize);
         for i in 0..num_glyphs {
             let (adv, lsb) = if i < number_of_h_metrics {
-                let adv = read_u16(font_data, hmtx_off + (i * 4) as u32);
-                let lsb = read_i16(font_data, hmtx_off + (i * 4 + 2) as u32);
+                let adv = read_u16(font_data, hmtx_off + (i * 4));
+                let lsb = read_i16(font_data, hmtx_off + (i * 4 + 2));
                 (adv, lsb)
             } else {
                 let adv = if number_of_h_metrics > 0 {
@@ -315,7 +318,7 @@ fn parse_cmap_format4(data: &[u8], off: u32) -> BTreeMap<u32, u32> {
                 ((cp as i32 + delta) & 0xFFFF) as u32
             } else {
                 let glyph_id_array_offset =
-                    id_range_offsets + (i as u32) * 2 + range_offset as u32 + (cp - start as u16) as u32 * 2;
+                    id_range_offsets + i * 2 + range_offset as u32 + (cp - start) as u32 * 2;
                 let raw = read_u16(data, glyph_id_array_offset);
                 if raw == 0 {
                     0
@@ -350,14 +353,11 @@ fn parse_cmap_format12(data: &[u8], off: u32) -> BTreeMap<u32, u32> {
 
 struct TtfHeaderEntry {
     tag: [u8; 4],
-    #[allow(dead_code)]
-    checksum: u32,
     offset: u32,
     length: u32,
 }
 
 struct TtfHeader {
-    _version: u32,
     tables: Vec<TtfHeaderEntry>,
 }
 
@@ -366,30 +366,17 @@ impl TtfHeader {
         if data.len() < 12 {
             return Err(crate::PdfError::Parse("TTF too small".into()));
         }
-        let version = read_u32(data, 0);
         let num_tables = read_u16(data, 4) as usize;
         let mut tables = Vec::with_capacity(num_tables);
-        let header_size = 12 + num_tables * 16;
         for i in 0..num_tables {
             let rec: u32 = (12 + i * 16) as u32;
             let mut tag = [0u8; 4];
             tag.copy_from_slice(&data[rec as usize..rec as usize + 4]);
-            let checksum = read_u32(data, rec + 4);
             let offset = read_u32(data, rec + 8);
             let length = read_u32(data, rec + 12);
-            tables.push(TtfHeaderEntry {
-                tag,
-                checksum,
-                offset,
-                length,
-            });
+            tables.push(TtfHeaderEntry { tag, offset, length });
         }
-        // Sanity-check one known tag.
-        let _ = header_size;
-        Ok(TtfHeader {
-            _version: version,
-            tables,
-        })
+        Ok(TtfHeader { tables })
     }
 }
 
@@ -413,11 +400,16 @@ impl TtfBuilder {
         // Pad each table to a 4-byte boundary per the TrueType spec.
         let pad = (4 - (data.len() % 4)) % 4;
         let mut d = data;
-        d.extend(std::iter::repeat(0u8).take(pad));
+        d.extend(std::iter::repeat_n(0u8, pad));
         self.tables.push((*tag, d));
     }
 
-    fn write_subset(mut self, plan: &SubsetPlan, font_data: &[u8]) -> crate::PdfResult<Vec<u8>> {
+    fn write_subset(
+        mut self,
+        plan: &SubsetPlan,
+        font_data: &[u8],
+        drop_layout: bool,
+    ) -> crate::PdfResult<Vec<u8>> {
         // Build the rewritten tables.
         let new_glyf = build_glyf(plan, font_data)?;
         let new_loca = build_loca(plan, &new_glyf);
@@ -444,10 +436,10 @@ impl TtfBuilder {
                 t
             };
             // Skip tables we're replacing.
-            if matches!(
-                tag.as_str(),
-                "cmap" | "glyf" | "hmtx" | "loca" | "maxp"
-            ) {
+            if matches!(tag.as_str(), "cmap" | "glyf" | "hmtx" | "loca" | "maxp") {
+                continue;
+            }
+            if drop_layout && matches!(tag.as_str(), "GSUB" | "GPOS" | "GDEF") {
                 continue;
             }
             let mut data = font_data[*off as usize..(*off + len) as usize].to_vec();
@@ -500,7 +492,7 @@ impl TtfBuilder {
         out.extend_from_slice(&(num_tables as u16).to_be_bytes());
         out.extend_from_slice(&((header_size / 3) as u16).to_be_bytes()); // searchRange
         out.extend_from_slice(&((num_tables.next_power_of_two().trailing_zeros() as u16).to_be_bytes()));
-        out.extend_from_slice(&(((num_tables as u16) * 16 - (header_size as u16 - 12)) as u16).to_be_bytes());
+        out.extend_from_slice(&((num_tables as u16) * 16 - (header_size as u16 - 12)).to_be_bytes());
 
         let mut table_offsets = Vec::with_capacity(num_tables);
         let mut pos = header_size as u32;
@@ -670,14 +662,10 @@ fn build_cmap(plan: &SubsetPlan) -> Vec<u8> {
     fmt4.extend_from_slice(&0u16.to_be_bytes()); // length, fill later
     fmt4.extend_from_slice(&0u16.to_be_bytes()); // language
     fmt4.extend_from_slice(&seg_count_x2.to_be_bytes());
-    let search_range = (2u16).pow((seg_count.next_power_of_two().trailing_zeros() as u32).min(16)) * 2;
+    let search_range = (2u16).pow(seg_count.next_power_of_two().trailing_zeros().min(16)) * 2;
     fmt4.extend_from_slice(&search_range.to_be_bytes());
-    fmt4.extend_from_slice(&((seg_count.next_power_of_two().trailing_zeros() as u16).to_be_bytes()));
-    let range_shift = if seg_count_x2 >= search_range {
-        seg_count_x2 - search_range
-    } else {
-        0
-    };
+    fmt4.extend_from_slice(&(seg_count.next_power_of_two().trailing_zeros() as u16).to_be_bytes());
+    let range_shift = seg_count_x2.saturating_sub(search_range);
     fmt4.extend_from_slice(&range_shift.to_be_bytes());
 
     // endCode[]
@@ -717,9 +705,6 @@ fn build_cmap(plan: &SubsetPlan) -> Vec<u8> {
 
     cmap
 }
-
-#[allow(dead_code)]
-const _TAGS: [(); 11] = [(); 11];
 
 impl Default for FontSubsetter {
     fn default() -> Self {

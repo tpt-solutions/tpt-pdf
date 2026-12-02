@@ -1,0 +1,43 @@
+# TEMPLATE. Copy this file into the Homebrew tap repository (for example
+# TPT-Solutions/homebrew-tap, Formula/tpt-pdf.rb) and replace every @PLACEHOLDER@
+# before committing. The SHA-256 values are those of the release archives
+# produced by .github/workflows/release.yml (tpt-pdf-<target>.tar.gz). Compute
+# them with: shasum -a 256 tpt-pdf-<target>.tar.gz
+#
+#   @VERSION@                 release version without the leading "v", e.g. 0.1.0
+#   @SHA256_X86_64_MAC@       tpt-pdf-x86_64-apple-darwin.tar.gz
+#   @SHA256_ARM64_MAC@        tpt-pdf-aarch64-apple-darwin.tar.gz
+#   @SHA256_X86_64_LINUX@     tpt-pdf-x86_64-unknown-linux-gnu.tar.gz
+
+class TptPdf < Formula
+  desc "Inspect, extract, render, check, sign and redact PDF files"
+  homepage "https://github.com/TPT-Solutions/tpt-pdf"
+  version "@VERSION@"
+  license any_of: ["MIT", "Apache-2.0"]
+
+  on_macos do
+    if Hardware::CPU.arm?
+      url "https://github.com/TPT-Solutions/tpt-pdf/releases/download/v#{version}/tpt-pdf-aarch64-apple-darwin.tar.gz"
+      sha256 "@SHA256_ARM64_MAC@"
+    else
+      url "https://github.com/TPT-Solutions/tpt-pdf/releases/download/v#{version}/tpt-pdf-x86_64-apple-darwin.tar.gz"
+      sha256 "@SHA256_X86_64_MAC@"
+    end
+  end
+
+  on_linux do
+    url "https://github.com/TPT-Solutions/tpt-pdf/releases/download/v#{version}/tpt-pdf-x86_64-unknown-linux-gnu.tar.gz"
+    sha256 "@SHA256_X86_64_LINUX@"
+  end
+
+  def install
+    cd "tpt-pdf-#{Hardware::CPU.arch == :arm64 ? "aarch64-apple-darwin" : (OS.mac? ? "x86_64-apple-darwin" : "x86_64-unknown-linux-gnu")}" do
+      bin.install "tpt-pdf"
+    end
+    generate_completions_from_executable(bin/"tpt-pdf", "completions")
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/tpt-pdf --version")
+  end
+end

@@ -96,8 +96,8 @@ fn can_render_page() {
 
     let non_white = bitmap
         .data
-        .chunks_exact(4)
-        .filter(|px| *px != [255, 255, 255, 255])
+        .as_chunks::<4>().0.iter()
+        .filter(|px| **px != [255, 255, 255, 255])
         .count();
     assert!(
         non_white > 0,
@@ -154,7 +154,7 @@ fn renders_embedded_truetype_glyphs_when_a_system_font_is_available() {
 
     let has_blue_glyph_pixel = bitmap
         .data
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .any(|px| px[2] > 180 && px[0] < 80 && px[1] < 80);
     assert!(
         has_blue_glyph_pixel,
@@ -295,7 +295,7 @@ fn stroke_ink_coverage(content: &[u8]) -> usize {
         .expect("render page");
     bitmap
         .data
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .filter(|px| px[0] < 200 || px[1] < 200 || px[2] < 200)
         .count()
 }
@@ -342,10 +342,8 @@ fn raster_letter(
     let m = tpt_pdf_render::executor::Matrix::scale(scale, scale);
     // Use a known letter. Skip on fonts that lack it.
     let glyph = font.glyph_index('M')?;
-    renderer.render_glyph(GlyphId(glyph.0), &m).ok().flatten().map(|b| {
-        let _ = ppem;
-        b
-    })
+    let _ = ppem;
+    renderer.render_glyph(GlyphId(glyph.0), &m).ok().flatten()
 }
 
 #[test]

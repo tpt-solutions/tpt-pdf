@@ -190,7 +190,7 @@ impl DarkMode {
         if !self.enabled {
             return;
         }
-        rgba.chunks_exact_mut(4).for_each(|px| {
+        rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|px| {
             px[0] = 255 - px[0];
             px[1] = 255 - px[1];
             px[2] = 255 - px[2];

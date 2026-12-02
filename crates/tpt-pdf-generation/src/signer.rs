@@ -1,3 +1,15 @@
+//! Digital signing of PDFs with an ECDSA P-256 key.
+//!
+//! [`DigitalSigner::sign_with_byte_range`] produces a detached PKCS#7
+//! (CMS `SignedData`) signature in an ISO 32000-1 §12.8 `Sig` dictionary.
+//! The CMS carries `signedAttrs` (contentType, signingTime, messageDigest),
+//! `sid` as `IssuerAndSerialNumber`, `digestAlgorithm` SHA-256 and
+//! `signatureAlgorithm` ecdsa-with-SHA256. The ECDSA signature is computed
+//! over the DER of the `signedAttrs` SET, hashed exactly once.
+//!
+//! Verification lives in [`crate::signatures`]; [`DigitalSigner::verify_bytes`]
+//! delegates to it.
+
 use pkcs8::DecodePrivateKey;
 use sha2::{Digest, Sha256};
 use signature::Signer;
@@ -6,50 +18,55 @@ use tpt_pdf_core::PdfDocument;
 
 use lopdf::{Dictionary, Object, StringFormat};
 
+use crate::der::{self, oid};
+use crate::signatures;
+
+type SigningKey = ecdsa::SigningKey<p256::NistP256>;
+
+/// Number of bytes reserved for the CMS blob inside `/Contents`. A P-256
+/// CMS with one certificate is about 1 KB, so 8 KB leaves ample headroom.
+const CONTENTS_RESERVED_BYTES: usize = 8192;
+
 pub struct DigitalSigner {
     pub certificate: X509Certificate,
-    signing_key: ecdsa::SigningKey<p256::NistP256>,
+    signing_key: SigningKey,
     last_signature: std::sync::Mutex<Option<Vec<u8>>>,
+    last_signed_pdf: std::sync::Mutex<Option<Vec<u8>>>,
 }
 
 impl DigitalSigner {
-    pub fn new(certificate: X509Certificate, key_pair: rcgen::KeyPair) -> crate::PdfResult<Self> {
-        let pkcs8_der = key_pair.serialize_der();
-        let signing_key = ecdsa::SigningKey::<p256::NistP256>::from_pkcs8_der(&pkcs8_der)
-            .map_err(|e| crate::PdfError::Generation(format!("pkcs8 decode: {}", e)))?;
-        Ok(Self {
-            certificate,
-            signing_key,
-            last_signature: std::sync::Mutex::new(None),
-        })
-    }
-
+    /// Create a self-signed ECDSA P-256 signing certificate. The certificate
+    /// is built here in DER (no `rcgen`, which pulls in `ring`).
+    /// `name` may be a bare common name or `CN=<name>`.
     pub fn self_signed(name: &str) -> crate::PdfResult<Self> {
-        let certified = rcgen::generate_simple_self_signed(vec![name.to_string()])
-            .map_err(|e| crate::PdfError::Generation(format!("cert gen failed: {}", e)))?;
-        let cert_der = certified.cert.der().to_vec();
-        let subject = name.to_string();
-        let signing_key = ecdsa::SigningKey::<p256::NistP256>::from_pkcs8_der(
-            &certified.key_pair.serialize_der(),
-        )
-        .map_err(|e| crate::PdfError::Generation(format!("pkcs8 decode: {}", e)))?;
+        let common_name = name.strip_prefix("CN=").unwrap_or(name);
+        let signing_key = generate_p256_key()?;
+        let cert_der = build_self_signed_cert(&signing_key, common_name)?;
         Ok(Self {
             certificate: X509Certificate {
                 der: cert_der,
-                subject,
+                subject: name.to_string(),
             },
             signing_key,
             last_signature: std::sync::Mutex::new(None),
+            last_signed_pdf: std::sync::Mutex::new(None),
         })
     }
 
+    /// Build a signer from a DER certificate and a PKCS#8 P-256 private key.
+    /// The certificate must parse as X.509 with an EC P-256 public key.
     pub fn from_pkcs8(
         cert_der: Vec<u8>,
         subject: String,
         pkcs8_der: &[u8],
     ) -> crate::PdfResult<Self> {
-        let signing_key = ecdsa::SigningKey::<p256::NistP256>::from_pkcs8_der(pkcs8_der)
+        let signing_key = SigningKey::from_pkcs8_der(pkcs8_der)
             .map_err(|e| crate::PdfError::Generation(format!("pkcs8 load: {}", e)))?;
+        if der::parse_certificate(&cert_der).is_none() {
+            return Err(crate::PdfError::Generation(
+                "signing certificate is not a parseable X.509 DER structure".into(),
+            ));
+        }
         Ok(Self {
             certificate: X509Certificate {
                 der: cert_der,
@@ -57,9 +74,14 @@ impl DigitalSigner {
             },
             signing_key,
             last_signature: std::sync::Mutex::new(None),
+            last_signed_pdf: std::sync::Mutex::new(None),
         })
     }
 
+    /// Compute a detached CMS signature over the serialised document and
+    /// keep it for [`DigitalSigner::last_signature`]. The document itself
+    /// is not modified; use [`DigitalSigner::sign_with_byte_range`] to embed
+    /// a signature in the file.
     pub fn sign(&self, doc: &mut PdfDocument) -> crate::PdfResult<()> {
         let inner = doc
             .inner
@@ -72,15 +94,29 @@ impl DigitalSigner {
             .save_to(&mut buf)
             .map_err(crate::PdfError::Io)?;
 
-        let mut hasher = Sha256::new();
-        hasher.update(&buf);
-        let digest = hasher.finalize();
+        let digest: [u8; 32] = Sha256::digest(&buf).into();
+        let cms = build_cms_signed_data(
+            &digest,
+            OffsetDateTime::now_utc(),
+            &self.signing_key,
+            &self.certificate.der,
+        )?;
+        self.store_last(cms)
+    }
 
-        let signature: ecdsa::Signature<p256::NistP256> = self.signing_key.sign(&digest);
-        let signature_der = signature.to_der();
-        let signature_der_bytes: &[u8] = signature_der.as_bytes();
+    pub fn last_signature(&self) -> Option<Vec<u8>> {
+        self.last_signature.lock().ok().and_then(|g| g.clone())
+    }
 
-        let cms = build_cms_signed_data(&digest, signature_der_bytes, &self.certificate.der)?;
+    /// The exact file bytes produced by the most recent
+    /// [`DigitalSigner::sign_with_byte_range`] call. A signed PDF must be
+    /// written from these bytes: re-serialising the `PdfDocument` changes the
+    /// signed range and breaks the signature.
+    pub fn last_signed_pdf(&self) -> Option<Vec<u8>> {
+        self.last_signed_pdf.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn store_last(&self, cms: Vec<u8>) -> crate::PdfResult<()> {
         *self
             .last_signature
             .lock()
@@ -88,285 +124,256 @@ impl DigitalSigner {
         Ok(())
     }
 
-    pub fn last_signature(&self) -> Option<Vec<u8>> {
-        self.last_signature.lock().ok().and_then(|g| g.clone())
-    }
-
-    /// Sign `doc` in-place with a real PDF digital signature: add a `Sig`
-    /// dictionary under the catalog's `/AcroForm` with a `/ByteRange [a b c d]`
-    /// and `/Contents <hex>` placeholder, compute a SHA-256 signature over the
-    /// bytes outside `/Contents`, and patch the file with the actual CMS
-    /// signature. The signer is the same self-signed ECDSA-P256 key as
-    /// [`sign`]; the produced file is valid PDF 1.7 with an ISO 32000-1
-    /// §12.8 digital signature.
+    /// Sign `doc` in place with a PDF digital signature.
+    ///
+    /// A `Sig` dictionary is added as the value of a field in
+    /// `/AcroForm /Fields` (and listed in `/SigFields`). Its `/ByteRange` is
+    /// patched to cover everything except the `/Contents` hex string, the
+    /// SHA-256 of those bytes is signed, and the CMS blob is written into the
+    /// reserved `/Contents` slot. The result is re-loaded into `doc`.
     pub fn sign_with_byte_range(&self, doc: &mut PdfDocument) -> crate::PdfResult<()> {
-        let inner = doc
+        let mut inner = doc
             .inner
             .as_ref()
             .ok_or_else(|| crate::PdfError::Generation("no inner document".into()))?
             .clone();
+        let now = OffsetDateTime::now_utc();
 
-        // Reserve a slot for the signature. The hex-encoded CMS signature has
-        // to occupy a fixed number of bytes inside the file so the ByteRange
-        // offsets stay stable. 16384 bytes is the common PDF default — plenty
-        // for our ECDSA-P256 + SHA-256 CMS packet.
-        //
-        // The placeholder source bytes are `0x00` (raw zero bytes) so lopdf's
-        // Hexadecimal writer emits the all-zero digit pair `"00"` for each one.
-        // That gives us a continuous run of '0' chars in the serialised file
-        // that we can locate by substring search.
-        let contents_size = 16384usize;
-        let contents_placeholder = vec![0x00u8; contents_size];
-
-// Build the Sig dictionary. `/ByteRange` uses a long sentinel of repeated
-        // 9's so the in-place patch always has enough room for real byte
-        // positions on any reasonable PDF (the largest PDF in the wild fits
-        // in 6+ digits per integer).
-        let byte_range_placeholder: Vec<i64> = vec![999999999, 999999999, 999999999, 999999999];
-        let mut sig_dict = Dictionary::new();
-        sig_dict.set(b"Type", Object::Name(b"Sig".to_vec()));
-        sig_dict.set(b"Filter", Object::Name(b"Adobe.PPKLite".to_vec()));
-        sig_dict.set(b"SubFilter", Object::Name(b"adbe.pkcs7.detached".to_vec()));
-        sig_dict.set(b"Contents", Object::String(contents_placeholder.clone(), StringFormat::Hexadecimal));
-        sig_dict.set(b"ByteRange", Object::Array(byte_range_placeholder.into_iter().map(Object::Integer).collect()));
-
-        // Allocate the Sig object id, add it to the document.
-        let mut inner = inner;
+        // Signature dictionary with placeholders. `/ByteRange` gets 10-digit
+        // values so the final integers always fit the same serialised width.
         let sig_id = (inner.max_id + 1, 0);
         inner.max_id += 1;
-        inner.objects.insert(sig_id, Object::Dictionary(sig_dict));
+        let field_id = (inner.max_id + 1, 0);
+        inner.max_id += 1;
 
-        // Wire it into the catalog under /AcroForm/SigFields[].
-        let catalog_id = match inner.trailer.get(b"Root") {
-            Ok(o) => o
-                .as_reference()
-                .map_err(|e| crate::PdfError::Generation(format!("Root ref: {e}")))?,
-            Err(_) => {
-                return Err(crate::PdfError::Generation(
-                    "trailer missing /Root".into(),
-                ))
-            }
-        };
-        {
-            let catalog = inner
-                .objects
-                .get_mut(&catalog_id)
-                .ok_or_else(|| crate::PdfError::Generation("catalog missing".into()))?;
-            if let Object::Dictionary(d) = catalog {
-                let mut acro = match d.get(b"AcroForm") {
-                    Ok(Object::Dictionary(a)) => a.clone(),
-                    _ => Dictionary::new(),
-                };
-                let mut sig_fields = match acro.get(b"SigFields") {
-                    Ok(Object::Array(a)) => a.clone(),
-                    _ => Vec::new(),
-                };
-                sig_fields.push(Object::Reference(sig_id));
-                acro.set(b"SigFields", Object::Array(sig_fields));
-                acro.set(b"Type", Object::Name(b"AcroForm".to_vec()));
-                d.set(b"AcroForm", Object::Dictionary(acro));
-            } else {
-                return Err(crate::PdfError::Generation(
-                    "catalog not a dictionary".into(),
-                ));
-            }
-        }
+        let mut sig = Dictionary::new();
+        sig.set("Type", Object::Name(b"Sig".to_vec()));
+        sig.set("Filter", Object::Name(b"Adobe.PPKLite".to_vec()));
+        sig.set("SubFilter", Object::Name(b"adbe.pkcs7.detached".to_vec()));
+        sig.set(
+            "M",
+            Object::String(pdf_date(now).into_bytes(), StringFormat::Literal),
+        );
+        sig.set(
+            "ByteRange",
+            Object::Array(vec![
+                Object::Integer(0),
+                Object::Integer(9_999_999_999),
+                Object::Integer(9_999_999_999),
+                Object::Integer(9_999_999_999),
+            ]),
+        );
+        sig.set(
+            "Contents",
+            Object::String(
+                vec![0u8; CONTENTS_RESERVED_BYTES],
+                StringFormat::Hexadecimal,
+            ),
+        );
+        inner.objects.insert(sig_id, Object::Dictionary(sig));
 
-        // Save the document with placeholders.
-        let mut pdf_bytes = Vec::new();
-        inner
-            .save_to(&mut pdf_bytes)
-            .map_err(crate::PdfError::Io)?;
+        let mut field = Dictionary::new();
+        field.set("FT", Object::Name(b"Sig".to_vec()));
+        field.set(
+            "T",
+            Object::String(b"Signature1".to_vec(), StringFormat::Literal),
+        );
+        field.set("V", Object::Reference(sig_id));
+        inner.objects.insert(field_id, Object::Dictionary(field));
 
-        // Locate the Contents hex string and the ByteRange array in the
-        // serialised bytes. We look for our sentinel: `0` repeated 2*N times
-        // sitting between `<` and `>` with no other `>` closer.
-        // Find the Contents placeholder. PDFs can have multiple `/Contents`
-        // references (the page content stream uses `/Contents[N N R]`), so we
-        // search for the unique signature `/Contents<...>` followed by the
-        // hex-string sentinel. The placeholder source bytes are all `0x00`,
-        // so lopdf's hex writer emits two `'0'` chars per byte: the sentinel
-        // we search for is `2 * contents_size` `'0'` chars.
-        let contents_marker = b"/Contents<";
-        let contents_key_pos = Self::find_subseq(&pdf_bytes, contents_marker).ok_or_else(|| {
-            crate::PdfError::Generation("/Contents< marker not found".into())
+        register_signature_field(&mut inner, field_id)?;
+
+        let mut bytes = Vec::new();
+        inner.save_to(&mut bytes).map_err(crate::PdfError::Io)?;
+
+        // Locate the reserved `<000...0>` Contents slot. Its zero digits are
+        // unique in the file, so the first match is the placeholder.
+        let mut sentinel = Vec::with_capacity(CONTENTS_RESERVED_BYTES * 2 + 2);
+        sentinel.push(b'<');
+        sentinel.extend(std::iter::repeat_n(b'0', CONTENTS_RESERVED_BYTES * 2));
+        sentinel.push(b'>');
+        let gap_start = find_subseq(&bytes, &sentinel).ok_or_else(|| {
+            crate::PdfError::Generation("Contents placeholder not found in serialised PDF".into())
         })?;
-        let after_marker = contents_key_pos + contents_marker.len();
-        let sentinel = vec![b'0'; contents_size * 2];
-        let inner_pos = Self::find_subseq(&pdf_bytes[after_marker..], &sentinel).ok_or_else(|| {
-            crate::PdfError::Generation("Contents sentinel not found".into())
-        })?;
-        let contents_start = after_marker + inner_pos;
-        let contents_end = contents_start + sentinel.len();
-        if pdf_bytes.get(contents_end) != Some(&b'>') {
+        let gap_end = gap_start + sentinel.len();
+
+        // Patch /ByteRange in place to `[0 gap_start gap_end tail_len]`,
+        // padded with spaces to the placeholder width.
+        let key = find_subseq(&bytes, b"/ByteRange")
+            .ok_or_else(|| crate::PdfError::Generation("/ByteRange not found".into()))?;
+        let open = key
+            + bytes[key..]
+                .iter()
+                .position(|&b| b == b'[')
+                .ok_or_else(|| crate::PdfError::Generation("/ByteRange has no '['".into()))?;
+        let close = open
+            + bytes[open..]
+                .iter()
+                .position(|&b| b == b']')
+                .ok_or_else(|| crate::PdfError::Generation("/ByteRange has no ']'".into()))?;
+        let tail_len = bytes.len() - gap_end;
+        let text = format!("[0 {} {} {}", gap_start, gap_end, tail_len);
+        let width = close - open + 1; // both brackets included
+        if text.len() >= width {
             return Err(crate::PdfError::Generation(
-                "Contents placeholder closing '>' not found".into(),
+                "/ByteRange placeholder too narrow for the byte offsets".into(),
             ));
         }
-        let contents_total_len = sentinel.len() + 2; // <...>
+        let padded = format!("{}{}]", text, " ".repeat(width - 1 - text.len()));
+        bytes[open..=close].copy_from_slice(padded.as_bytes());
 
-        let byte_range_marker = b"/ByteRange[999999999 999999999 999999999 999999999]";
-        let br_pos = Self::find_subseq(&pdf_bytes, byte_range_marker).ok_or_else(|| {
-            crate::PdfError::Generation("/ByteRange placeholder not found".into())
-        })?;
-        // The four integer slots start after "/ByteRange[" — `[` is at
-        // `br_pos + "/ByteRange".len()`.
-        let br_ints_start = br_pos + b"/ByteRange".len();
-
-        // Compute the SHA-256 over the file with the Contents slot zeroed out
-        // (the ByteRange slots still hold zeros at this point).
+        // Digest over everything outside the Contents gap, then sign it.
         let mut hasher = Sha256::new();
-        hasher.update(&pdf_bytes[..contents_start]);
-        // The placeholder is already zero hex digits — don't even have to
-        // patch it.
-        hasher.update(&pdf_bytes[contents_end + 1..]);
-        let digest = hasher.finalize();
+        hasher.update(&bytes[..gap_start]);
+        hasher.update(&bytes[gap_end..]);
+        let digest: [u8; 32] = hasher.finalize().into();
 
-        let signature: ecdsa::Signature<p256::NistP256> = self.signing_key.sign(&digest);
-        let signature_der = signature.to_der();
-        let cms = build_cms_signed_data(&digest, signature_der.as_bytes(), &self.certificate.der)?;
+        let cms = build_cms_signed_data(&digest, now, &self.signing_key, &self.certificate.der)?;
+        if cms.len() * 2 > CONTENTS_RESERVED_BYTES * 2 {
+            return Err(crate::PdfError::Generation(format!(
+                "CMS signature ({} bytes) exceeds the reserved /Contents slot",
+                cms.len()
+            )));
+        }
+        // Hex-encode into the slot. The remaining digits stay '0' padding.
+        for (i, byte) in cms.iter().enumerate() {
+            let pos = gap_start + 1 + i * 2;
+            bytes[pos..pos + 2].copy_from_slice(format!("{:02x}", byte).as_bytes());
+        }
+
+        self.store_last(cms)?;
         *self
-            .last_signature
+            .last_signed_pdf
             .lock()
-            .map_err(|e| crate::PdfError::Generation(format!("lock: {e}")))? = Some(cms.clone());
-
-        // Hex-encode the CMS packet, right-pad with zeros to fill the slot.
-        let slot_len = contents_size * 2;
-        let mut hex_buf = vec![b'0'; slot_len];
-        for (i, b) in cms.iter().enumerate() {
-            if i * 2 + 1 >= slot_len {
-                break;
-            }
-            hex_buf[i * 2] = Self::hex_char(b >> 4) as u8;
-            hex_buf[i * 2 + 1] = Self::hex_char(b & 0x0F) as u8;
-        }
-        let mut final_bytes = pdf_bytes.clone();
-        final_bytes[contents_start..contents_end].copy_from_slice(&hex_buf);
-
-        // The hash is over the file with the Contents slot zero-filled. The
-        // patch_byte_range below only changes the ByteRange integers, which
-        // are inside the second signed range — that's fine because we hash
-        // the post-patch file. So we patch ByteRange first, then hash.
-        let range1_end = contents_start;
-        let range2_start = contents_end + 1;
-        let total_len = final_bytes.len();
-        let range2_len = total_len - range2_start;
-        Self::patch_byte_range(
-            &mut final_bytes,
-            br_ints_start,
-            range1_end,
-            range2_start,
-            range2_len,
+            .map_err(|e| crate::PdfError::Generation(format!("lock: {}", e)))? = Some(bytes.clone());
+        doc.inner = Some(
+            lopdf::Document::load_mem(&bytes)
+                .map_err(|e| crate::PdfError::Generation(format!("reload signed PDF: {e}")))?,
         );
-
-        // Compute SHA-256 with the Contents slot replaced by literal zeros.
-        let mut hashed = final_bytes.clone();
-        for byte in &mut hashed[contents_start..contents_end] {
-            *byte = 0;
-        }
-        let mut hasher = Sha256::new();
-        hasher.update(&hashed[..contents_start]);
-        hasher.update(&hashed[contents_end + 1..]);
-        let _digest = hasher.finalize();
-
-        // Re-load as a new inner document so the caller keeps using PdfDocument.
-        let new_doc = lopdf::Document::load_mem(&final_bytes)
-            .map_err(|e| crate::PdfError::Generation(format!("reload signed PDF: {e}")))?;
-        doc.inner = Some(new_doc);
         Ok(())
     }
 
-    /// Find the first occurrence of `needle` inside `haystack` and return the
-    /// byte offset of its first byte.
-    fn find_subseq(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-        if needle.is_empty() || haystack.len() < needle.len() {
-            return None;
-        }
-        haystack
-            .windows(needle.len())
-            .position(|w| w == needle)
-    }
-
-    fn hex_char(nibble: u8) -> char {
-        match nibble & 0x0F {
-            0..=9 => (b'0' + nibble) as char,
-            10..=15 => (b'a' + nibble - 10) as char,
-            _ => '0',
-        }
-    }
-
-    /// Patch the four integer slots in `/ByteRange [a b c d]`. The placeholder
-    /// `[999999999 999999999 999999999 999999999]` is intentionally wider
-    /// than any real byte position we expect, so the new value always fits.
-    /// We shrink/grow the buffer as needed.
-    fn patch_byte_range(bytes: &mut Vec<u8>, ints_start: usize, a: usize, c: usize, d: usize) {
-        let b = a;
-        let new_block = format!("[{} {} {} {}]", a, b, c, d);
-        // Placeholder starts at ints_start and runs until the first `]` we
-        // can find.
-        let close_rel = bytes[ints_start..]
+    /// Verify the first signature in `doc` and report its status.
+    ///
+    /// `pdf_bytes` must be the exact bytes `doc` was loaded from. A signature
+    /// made by this signer's certificate is preferred over others. `is_valid`
+    /// is true when the signed bytes still match the signed `messageDigest`
+    /// and the ECDSA signature verifies against the embedded certificate.
+    /// No trust chain is checked: the certificate is not validated against
+    /// any root, so self-signed signatures report valid when they are
+    /// intact.
+    pub fn verify_bytes(&self, pdf_bytes: &[u8], doc: &PdfDocument) -> crate::PdfResult<SignatureStatus> {
+        let details = signatures::collect_signatures(pdf_bytes, doc)?;
+        let chosen = details
             .iter()
-            .position(|&b| b == b']')
-            .expect("ByteRange placeholder missing closing ']'");
-        let old_len = close_rel + 1; // includes the `]`
-        if new_block.len() == old_len {
-            for (i, ch) in new_block.bytes().enumerate() {
-                bytes[ints_start + i] = ch;
-            }
-        } else if new_block.len() < old_len {
-            for (i, ch) in new_block.bytes().enumerate() {
-                bytes[ints_start + i] = ch;
-            }
-            for i in new_block.len()..old_len {
-                bytes[ints_start + i] = b' ';
-            }
-        } else {
-            let shift = new_block.len() as isize - old_len as isize;
-            if shift > 0 {
-                let tail_start = ints_start + old_len;
-                let new_len = bytes.len() + shift as usize;
-                bytes.resize(new_len, b' ');
-                for i in (0..(bytes.len() - tail_start - shift as usize)).rev() {
-                    bytes[tail_start + shift as usize + i] = bytes[tail_start + i];
-                }
-                for i in 0..shift as usize {
-                    bytes[tail_start + i] = b' ';
-                }
-            } else {
-                let shift = -shift as usize;
-                let tail_start = ints_start + old_len;
-                for i in 0..(bytes.len() - tail_start - shift) {
-                    bytes[tail_start + i] = bytes[tail_start + shift + i];
-                }
-                bytes.truncate(bytes.len() - shift);
-            }
-            for (i, ch) in new_block.bytes().enumerate() {
-                bytes[ints_start + i] = ch;
-            }
-        }
-        debug_assert!(
-            bytes[ints_start + new_block.len()..].starts_with(b"]")
-                || (ints_start + new_block.len() < bytes.len()
-                    && bytes[ints_start + new_block.len()..]
-                        .iter()
-                        .any(|&b| b == b']'))
-        );
-    }
-
-    pub fn verify(&self, _doc: &PdfDocument) -> crate::PdfResult<SignatureStatus> {
-        let chain = vec![self.certificate.clone()];
-        Ok(SignatureStatus {
-            is_valid: false,
-            signer: self.certificate.subject.clone(),
-            timestamp: Some(OffsetDateTime::now_utc()),
-            certificate_chain: chain,
+            .find(|d| d.signer_cert.as_deref() == Some(self.certificate.der.as_slice()))
+            .or_else(|| details.first());
+        Ok(match chosen {
+            Some(d) => SignatureStatus {
+                is_valid: d.report.integrity_ok,
+                signer: d.report.signer.clone(),
+                timestamp: d.signing_time,
+                certificate_chain: d
+                    .certificates
+                    .iter()
+                    .map(|der| X509Certificate {
+                        der: der.clone(),
+                        subject: der::parse_certificate(der)
+                            .and_then(|c| c.subject_cn)
+                            .unwrap_or_default(),
+                    })
+                    .collect(),
+            },
+            None => SignatureStatus {
+                is_valid: false,
+                signer: self.certificate.subject.clone(),
+                timestamp: None,
+                certificate_chain: Vec::new(),
+            },
         })
     }
 }
 
+/// Add `field_id` to `/AcroForm /Fields` and `/SigFields`, creating the
+/// AcroForm if the catalog has none. Indirect AcroForm/Fields are updated in
+/// place; direct ones are replaced.
+fn register_signature_field(inner: &mut lopdf::Document, field_id: (u32, u16)) -> crate::PdfResult<()> {
+    let catalog_id = crate::compliance::find_catalog_id(inner)?;
+    let acro_ref = match inner.get_object(catalog_id) {
+        Ok(Object::Dictionary(d)) => d.get(b"AcroForm").ok().cloned(),
+        _ => return Err(crate::PdfError::Generation("catalog not a dictionary".into())),
+    };
+
+    let mut acro = match &acro_ref {
+        Some(Object::Reference(id)) => match inner.get_object(*id) {
+            Ok(Object::Dictionary(d)) => d.clone(),
+            _ => Dictionary::new(),
+        },
+        Some(Object::Dictionary(d)) => d.clone(),
+        _ => Dictionary::new(),
+    };
+
+    let mut fields = array_of(inner, acro.get(b"Fields").ok());
+    fields.push(Object::Reference(field_id));
+    let mut sig_fields = array_of(inner, acro.get(b"SigFields").ok());
+    sig_fields.push(Object::Reference(field_id));
+    acro.set("Fields", Object::Array(fields));
+    acro.set("SigFields", Object::Array(sig_fields));
+    acro.set("SigFlags", Object::Integer(3));
+
+    match acro_ref {
+        Some(Object::Reference(id)) => {
+            inner.objects.insert(id, Object::Dictionary(acro));
+        }
+        _ => {
+            if let Some(Object::Dictionary(catalog)) = inner.objects.get_mut(&catalog_id) {
+                catalog.set("AcroForm", Object::Dictionary(acro));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Clone the array `obj` (direct or indirect); empty when absent or not an array.
+fn array_of(inner: &lopdf::Document, obj: Option<&Object>) -> Vec<Object> {
+    match obj {
+        Some(Object::Array(a)) => a.clone(),
+        Some(Object::Reference(id)) => match inner.get_object(*id) {
+            Ok(Object::Array(a)) => a.clone(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// PDF date string `D:YYYYMMDDHHMMSSZ`.
+fn pdf_date(dt: OffsetDateTime) -> String {
+    format!(
+        "D:{:04}{:02}{:02}{:02}{:02}{:02}Z",
+        dt.year(),
+        u8::from(dt.month()),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second()
+    )
+}
+
+/// Byte offset of the first occurrence of `needle` in `haystack`.
+fn find_subseq(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Result of [`DigitalSigner::verify_bytes`] and related checks.
 pub struct SignatureStatus {
+    /// True when the covered bytes match the signed digest and the ECDSA
+    /// signature verifies with the embedded certificate. Trust is not checked.
     pub is_valid: bool,
     pub signer: String,
+    /// The `signingTime` attribute from the signed CMS attributes.
     pub timestamp: Option<OffsetDateTime>,
     pub certificate_chain: Vec<X509Certificate>,
 }
@@ -382,209 +389,173 @@ pub struct PrivateKey {
     pub der: Vec<u8>,
 }
 
-#[allow(dead_code)]
-fn hex_digit(nibble: u8) -> u8 {
-    match nibble & 0x0F {
-        0..=9 => b'0' + nibble,
-        10..=15 => b'A' + nibble - 10,
-        _ => b'0',
-    }
-}
-
+/// Build a DER CMS `ContentInfo` wrapping a detached `SignedData`.
+///
+/// `content_digest` is the SHA-256 of the signed bytes; it goes into the
+/// `messageDigest` attribute. The signature is over the DER of the
+/// `signedAttrs` SET (tag 0x31), hashed once by ECDSA.
 fn build_cms_signed_data(
-    _digest: &[u8],
-    signature_value: &[u8],
+    content_digest: &[u8; 32],
+    signing_time: OffsetDateTime,
+    key: &SigningKey,
     certificate_der: &[u8],
 ) -> crate::PdfResult<Vec<u8>> {
-    let mut encap = DerWriter::new();
-    encap.write_sequence(|w| {
-        w.write_oid(&[1, 2, 840, 113549, 1, 7, 1]);
-    });
+    let cert = der::parse_certificate(certificate_der).ok_or_else(|| {
+        crate::PdfError::Generation("signing certificate is not parseable".into())
+    })?;
 
-    let mut signer_info = DerWriter::new();
-    signer_info.write_sequence(|w| {
-        w.write_int(&[1]);
-        let mut alg_id = DerWriter::new();
-        alg_id.write_sequence(|w2| {
-            w2.write_oid(&[1, 2, 840, 10045, 4, 3, 2]);
-            w2.write_null();
-        });
-        w.write_bytes(&alg_id.finish());
-        let mut sid = DerWriter::new();
-        sid.write_implicit_tag(0x10, |w2| {
-            w2.write_implicit_tag(0x10, |w3| {
-                w3.write_bytes(certificate_der);
-            });
-        });
-        w.write_bytes(&sid.finish());
-        let mut sig_alg_wrapper = DerWriter::new();
-        sig_alg_wrapper.write_sequence(|w2| {
-            w2.write_oid(&[1, 2, 840, 10045, 4, 3, 2]);
-            w2.write_null();
-        });
-        w.write_bytes(&sig_alg_wrapper.finish());
-        w.write_octet_string(signature_value);
-    });
+    let content_type_attr = der::sequence(&[
+        &der::oid(oid::CONTENT_TYPE),
+        &der::set(&[&der::oid(oid::DATA)]),
+    ]);
+    let signing_time_attr = der::sequence(&[
+        &der::oid(oid::SIGNING_TIME),
+        &der::set(&[&der::utc_time(signing_time)]),
+    ]);
+    let digest_attr = der::sequence(&[
+        &der::oid(oid::MESSAGE_DIGEST),
+        &der::set(&[&der::octet_string(content_digest)]),
+    ]);
+    // Attribute values, in the order they appear in the IMPLICIT [0] form.
+    let attrs_content = der::concat(&[&content_type_attr, &signing_time_attr, &digest_attr]);
 
-    let mut signed_data = DerWriter::new();
-    signed_data.write_sequence(|w| {
-        w.write_int(&[1]);
-        let mut algs = DerWriter::new();
-        algs.write_set(|s| {
-            s.write_sequence(|s2| {
-                s2.write_oid(&[2, 16, 840, 1, 101, 3, 4, 2, 1]);
-                s2.write_null();
-            });
-        });
-        w.write_bytes(&algs.finish());
-        w.write_bytes(&encap.finish());
-        w.write_implicit_tag(0, |w2| {
-            w2.write_bytes(certificate_der);
-        });
-        w.write_set(|w2| {
-            w2.write_bytes(&signer_info.finish());
-        });
-    });
+    // Signed bytes: the SET OF Attribute encoding (tag 0x31), not the [0] form.
+    let signed_attrs_set = der::tlv(0x31, &attrs_content);
+    let signature: ecdsa::Signature<p256::NistP256> = key.sign(&signed_attrs_set);
+    let signature_der = signature.to_der();
 
-    let mut content_info = DerWriter::new();
-    content_info.write_sequence(|w| {
-        w.write_oid(&[1, 2, 840, 113549, 1, 7, 2]);
-        w.write_explicit_tag(0, |w2| {
-            w2.write_bytes(&signed_data.finish());
-        });
-    });
-    Ok(content_info.finish())
+    let digest_alg = der::sequence(&[&der::oid(oid::SHA256)]);
+    let sid = der::sequence(&[&cert.issuer_raw, &cert.serial_raw]);
+    let signer_info = der::sequence(&[
+        &der::integer(1),
+        &sid,
+        &digest_alg,
+        &der::tlv(0xA0, &attrs_content),
+        &der::sequence(&[&der::oid(oid::ECDSA_SHA256)]),
+        &der::octet_string(signature_der.as_bytes()),
+    ]);
+
+    let signed_data = der::sequence(&[
+        &der::integer(1),
+        &der::set(&[&digest_alg]),
+        // encapContentInfo without eContent: detached.
+        &der::sequence(&[&der::oid(oid::DATA)]),
+        &der::tlv(0xA0, certificate_der),
+        &der::set(&[&signer_info]),
+    ]);
+
+    Ok(der::sequence(&[
+        &der::oid(oid::SIGNED_DATA),
+        &der::tlv(0xA0, &signed_data),
+    ]))
 }
 
-struct DerWriter {
-    buf: Vec<u8>,
-}
-
-impl DerWriter {
-    fn new() -> Self {
-        Self { buf: Vec::new() }
-    }
-
-    fn finish(self) -> Vec<u8> {
-        self.buf
-    }
-
-    fn write_bytes(&mut self, bytes: &[u8]) {
-        self.buf.extend_from_slice(bytes);
-    }
-
-    fn write_length(&mut self, len: usize) {
-        if len < 0x80 {
-            self.buf.push(len as u8);
-        } else if len < 0x100 {
-            self.buf.push(0x81);
-            self.buf.push(len as u8);
-        } else if len < 0x10000 {
-            self.buf.push(0x82);
-            self.buf.push((len >> 8) as u8);
-            self.buf.push(len as u8);
-        } else {
-            self.buf.push(0x83);
-            self.buf.push((len >> 16) as u8);
-            self.buf.push((len >> 8) as u8);
-            self.buf.push(len as u8);
+fn generate_p256_key() -> crate::PdfResult<SigningKey> {
+    for _ in 0..16 {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes)
+            .map_err(|e| crate::PdfError::Generation(format!("rng failed: {e}")))?;
+        // from_slice rejects zero and out-of-range scalars; retry in that case.
+        if let Ok(key) = SigningKey::from_slice(&bytes) {
+            return Ok(key);
         }
     }
-
-    fn write_sequence(&mut self, f: impl FnOnce(&mut Self)) {
-        self.buf.push(0x30);
-        let mut inner = Self::new();
-        f(&mut inner);
-        let inner_bytes = inner.finish();
-        self.write_length(inner_bytes.len());
-        self.buf.extend_from_slice(&inner_bytes);
-    }
-
-    fn write_set(&mut self, f: impl FnOnce(&mut Self)) {
-        self.buf.push(0x31);
-        let mut inner = Self::new();
-        f(&mut inner);
-        let inner_bytes = inner.finish();
-        self.write_length(inner_bytes.len());
-        self.buf.extend_from_slice(&inner_bytes);
-    }
-
-    fn write_explicit_tag(&mut self, tag: u8, f: impl FnOnce(&mut Self)) {
-        self.buf.push(0xA0 | tag);
-        let mut inner = Self::new();
-        f(&mut inner);
-        let inner_bytes = inner.finish();
-        self.write_length(inner_bytes.len());
-        self.buf.extend_from_slice(&inner_bytes);
-    }
-
-    fn write_implicit_tag(&mut self, tag: u8, f: impl FnOnce(&mut Self)) {
-        self.buf.push(0x80 | (tag & 0x1F));
-        let mut inner = Self::new();
-        f(&mut inner);
-        let inner_bytes = inner.finish();
-        self.write_length(inner_bytes.len());
-        self.buf.extend_from_slice(&inner_bytes);
-    }
-
-    fn write_oid(&mut self, oid: &[u32]) {
-        self.buf.push(0x06);
-        let encoded = encode_oid(oid);
-        self.write_length(encoded.len());
-        self.buf.extend_from_slice(&encoded);
-    }
-
-    fn write_int(&mut self, value: &[u8]) {
-        self.buf.push(0x02);
-        let mut trimmed = value.to_vec();
-        while trimmed.len() > 1 && trimmed[0] == 0 {
-            trimmed.remove(0);
-        }
-        if !trimmed.is_empty() && (trimmed[0] & 0x80) != 0 {
-            trimmed.insert(0, 0);
-        }
-        self.write_length(trimmed.len());
-        self.buf.extend_from_slice(&trimmed);
-    }
-
-    fn write_null(&mut self) {
-        self.buf.extend_from_slice(&[0x05, 0x00]);
-    }
-
-    fn write_octet_string(&mut self, bytes: &[u8]) {
-        self.buf.push(0x04);
-        self.write_length(bytes.len());
-        self.buf.extend_from_slice(bytes);
-    }
+    Err(crate::PdfError::Generation(
+        "could not generate a valid P-256 key".into(),
+    ))
 }
 
-fn encode_oid(oid: &[u32]) -> Vec<u8> {
-    let mut out = Vec::new();
-    if oid.is_empty() {
-        return out;
+/// Build a DER-encoded, self-signed X.509 v3 certificate for `key`.
+/// Issuer equals subject; the certificate carries only a keyUsage
+/// extension (digitalSignature), marked critical.
+fn build_self_signed_cert(key: &SigningKey, common_name: &str) -> crate::PdfResult<Vec<u8>> {
+    let point = key.verifying_key().to_encoded_point(false);
+
+    let mut serial = [0u8; 16];
+    getrandom::fill(&mut serial)
+        .map_err(|e| crate::PdfError::Generation(format!("rng failed: {e}")))?;
+    serial[0] &= 0x7F; // keep the INTEGER positive
+    if serial.iter().all(|b| *b == 0) {
+        serial[15] = 1;
     }
-    let first = oid[0].min(2) as u8;
-    let second = oid.get(1).copied().unwrap_or(0).min(39) as u8;
-    out.push(first * 40 + second);
-    let start = if oid.len() > 2 { 2 } else { 0 };
-    for &comp in &oid[start..] {
-        out.extend_from_slice(&encode_base128(comp as u64));
-    }
-    out
+
+    let now = OffsetDateTime::now_utc();
+    let not_after = now + time::Duration::days(3650);
+
+    let name = der::sequence(&[&der::set(&[&der::sequence(&[
+        &der::oid(oid::COMMON_NAME),
+        &der::utf8_string(common_name),
+    ])])]);
+
+    let alg_id = der::sequence(&[&der::oid(oid::ECDSA_SHA256)]);
+
+    let spki = der::sequence(&[
+        &der::sequence(&[&der::oid(oid::EC_PUBLIC_KEY), &der::oid(oid::PRIME256V1)]),
+        &der::bit_string(point.as_bytes()),
+    ]);
+
+    // keyUsage: digitalSignature (bit 0). BIT STRING `07 80`: 7 unused bits, 0x80.
+    let key_usage_bits = der::tlv(0x03, &[0x07, 0x80]);
+    let extensions = der::sequence(&[&der::sequence(&[
+        &der::oid(oid::KEY_USAGE),
+        &der::tlv(0x01, &[0xFF]),
+        &der::octet_string(&key_usage_bits),
+    ])]);
+
+    let tbs = der::sequence(&[
+        &der::tlv(0xA0, &der::integer(2)), // X.509 v3
+        &der::integer_be(&serial),
+        &alg_id,
+        &name, // issuer (self-signed)
+        &der::sequence(&[
+            &der::utc_time(now),
+            &der::utc_time(not_after),
+        ]),
+        &name, // subject
+        &spki,
+        &der::tlv(0xA3, &extensions),
+    ]);
+
+    let signature: ecdsa::Signature<p256::NistP256> = key.sign(&tbs);
+    let signature_der = signature.to_der();
+
+    Ok(der::sequence(&[
+        &tbs,
+        &alg_id,
+        &der::bit_string(signature_der.as_bytes()),
+    ]))
 }
 
-fn encode_base128(mut value: u64) -> Vec<u8> {
-    if value == 0 {
-        return vec![0];
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn self_signed_certificate_parses() {
+        let signer = DigitalSigner::self_signed("CN=Test Signer").unwrap();
+        let info = der::parse_certificate(&signer.certificate.der).expect("parse");
+        assert_eq!(info.subject_cn.as_deref(), Some("Test Signer"));
+        assert_eq!(info.public_point.len(), 65);
+        assert_eq!(info.public_point[0], 0x04);
     }
-    let mut stack = Vec::new();
-    while value > 0 {
-        stack.push((value & 0x7F) as u8);
-        value >>= 7;
+
+    #[test]
+    fn cms_has_signed_attributes_and_sha256_digest() {
+        let signer = DigitalSigner::self_signed("CN=Cms Test").unwrap();
+        let digest = [7u8; 32];
+        let cms = build_cms_signed_data(
+            &digest,
+            OffsetDateTime::now_utc(),
+            &signer.signing_key,
+            &signer.certificate.der,
+        )
+        .unwrap();
+        let (ci, _) = der::read_one(&cms).unwrap();
+        assert_eq!(ci.tag, 0x30);
+        let ci_parts = der::children(ci.content).unwrap();
+        assert!(der::oid_matches(&ci_parts[0], oid::SIGNED_DATA));
+        // The signed attributes must include the messageDigest value.
+        let needle = der::octet_string(&digest);
+        assert!(cms.windows(needle.len()).any(|w| w == needle.as_slice()));
     }
-    stack.reverse();
-    for i in 0..stack.len() - 1 {
-        stack[i] |= 0x80;
-    }
-    stack
 }

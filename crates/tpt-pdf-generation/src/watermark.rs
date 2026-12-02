@@ -20,7 +20,7 @@ use std::io::Write as _; // brings `writeln!` for the Vec<u8> content buffer
 
 use tpt_pdf_core::{PdfDocument, PdfError, PdfResult};
 
-use crate::builder::{Color, TextStyle};
+use crate::builder::Color;
 
 /// Configuration for a text watermark applied to every page of a PDF.
 #[derive(Debug, Clone)]
@@ -152,17 +152,18 @@ pub fn apply_bates_numbering(
     start: u64,
     rotation: f64,
 ) -> PdfResult<usize> {
-    let mut wm = Watermark::default();
-    wm.text = "BATES".into();
-    wm.prefix = Some(prefix.into());
-    wm.bates_start = start;
-    wm.position = Some((0.95, 0.05)); // bottom-right
-    wm.font_size = 10.0;
-    wm.rotation_degrees = rotation;
-    wm.color = Color {
-        r: 0.4,
-        g: 0.4,
-        b: 0.4,
+    let wm = Watermark {
+        text: "BATES".into(),
+        prefix: Some(prefix.into()),
+        bates_start: start,
+        position: Some((0.95, 0.05)), // bottom-right
+        font_size: 10.0,
+        rotation_degrees: rotation,
+        color: Color {
+            r: 0.4,
+            g: 0.4,
+            b: 0.4,
+        },
     };
     apply_text_watermark(doc, &wm)
 }
@@ -238,6 +239,7 @@ mod tests {
     use super::*;
     use crate::builder::PageBuilder;
     use crate::builder::PdfBuilder;
+    use crate::builder::TextStyle;
 
     fn build_two_page_pdf() -> Vec<u8> {
         let mut doc = PdfBuilder::new();

@@ -112,7 +112,7 @@ impl SearchController {
             let context_end = (end + 32).min(text.len());
             let context = text[context_start..context_end].to_string();
             hits.push(SearchHit {
-                page_1_indexed: page_1_indexed,
+                page_1_indexed,
                 char_offset: abs,
                 length: needle.len(),
                 context,

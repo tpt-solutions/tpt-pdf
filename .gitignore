@@ -1,9 +1,28 @@
-# Rust build artifacts
-/target
-**/target
+# Rust build output
+target/
+**/target/
 
-# Cargo lockfile (library workspace — not committed; viewer bin's lock is reproducible from Cargo.toml)
+# Cargo lockfile: the library workspace does not commit it
 Cargo.lock
+
+# Java / JVM build output
+*.class
+build/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+*.so
+*.dylib
+*.dll
 
 # Editor/IDE
 .vscode/

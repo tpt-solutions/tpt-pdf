@@ -16,7 +16,6 @@
 use lopdf::{Dictionary, Object};
 use tpt_pdf_core::PdfDocument;
 
-use crate::PdfResult;
 
 /// Build (or replace) the document's PDF/UA structure tree. Returns the
 /// object ID of the new `/StructTreeRoot` so callers can verify it.
@@ -82,7 +81,7 @@ pub fn build_structure_tree(doc: &mut PdfDocument) -> crate::PdfResult<(u32, u16
     for (i, pid) in page_struct_ids.iter().enumerate() {
         let page = page_ids[i];
         if let Some(Object::Dictionary(p_dict)) = inner.objects.get_mut(pid) {
-            if let Ok(Object::Array(kids)) = p_dict.get(b"K").map(|o| o.clone()) {
+            if let Ok(Object::Array(kids)) = p_dict.get(b"K").cloned() {
                 if let Some(Object::Reference(first)) = kids.first().cloned() {
                     if let Some(Object::Dictionary(span)) = inner.objects.get_mut(&first) {
                         span.set(b"P", Object::Reference(*pid));
@@ -138,12 +137,10 @@ fn collect_page_ids(inner: &lopdf::Document) -> Vec<(u32, u16)> {
             || d.has(b"Contents");
         if is_leaf {
             out.push(pid);
-        } else if let Ok(kids) = d.get(b"Kids") {
-            if let Object::Array(kids_arr) = kids {
-                for k in kids_arr {
-                    if let Ok(kid_ref) = k.as_reference() {
-                        stack.push(kid_ref);
-                    }
+        } else if let Ok(Object::Array(kids_arr)) = d.get(b"Kids") {
+            for k in kids_arr {
+                if let Ok(kid_ref) = k.as_reference() {
+                    stack.push(kid_ref);
                 }
             }
         }

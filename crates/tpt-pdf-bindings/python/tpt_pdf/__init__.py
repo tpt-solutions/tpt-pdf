@@ -62,6 +62,7 @@ def _find_library() -> ctypes.CDLL:
 
     here = Path(__file__).resolve()
     for candidate in (
+        here.parent,  # bundled copy shipped inside the wheel
         here.parent.parent.parent.parent.parent / "target" / "release",
         here.parent.parent.parent.parent.parent / "target" / "debug",
         here.parent.parent.parent.parent / "target" / "release",
@@ -71,7 +72,7 @@ def _find_library() -> ctypes.CDLL:
             continue
         if sys.platform == "win32":
             dll = candidate / f"{_LIB_NAME}.dll"
-        elif sys.platform == "darwin__":
+        elif sys.platform == "darwin":
             dll = candidate / f"lib{_LIB_NAME}.dylib"
         else:
             dll = candidate / f"lib{_LIB_NAME}.so"
@@ -80,7 +81,7 @@ def _find_library() -> ctypes.CDLL:
 
     if sys.platform == "win32":
         name = f"{_LIB_NAME}.dll"
-    elif sys.platform == "darwin__":
+    elif sys.platform == "darwin":
         name = f"lib{_LIB_NAME}.dylib"
     else:
         name = f"lib{_LIB_NAME}.so"

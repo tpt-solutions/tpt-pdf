@@ -8,7 +8,8 @@
 //!   embedded mode with no globals, which matches the common case.
 //! * `CCITTFaxDecode` — CCITT Group 3 (T.4) and Group 4 (T.6) bi-level
 //!   encodings, decoded via `hayro-ccitt`.
-//! * Uncompressed (`Raw`) sample arrays, restricted to 8-bit components.
+//! * Uncompressed (`Raw`) sample arrays with 1, 2, 4, 8 or 16 bits per
+//!   component (sub-byte samples are unpacked and scaled to 8 bits).
 //!
 //! All decoded samples are normalised to 8-bit interleaved data so the
 //! downstream compositing pipeline can treat them uniformly. CMYK/JP2-CMYK
@@ -194,19 +195,77 @@ impl ImageDecoder {
     }
 
     fn decode_raw(data: &[u8], params: &ImageParams) -> crate::PdfResult<Image> {
-        if params.bits_per_component != 8 {
+        let bpc = params.bits_per_component;
+        if !matches!(bpc, 1 | 2 | 4 | 8 | 16) {
             return Err(crate::PdfError::Unsupported(format!(
-                "{}-bit raw image samples are not implemented",
-                params.bits_per_component
+                "{bpc}-bit raw image samples are not supported (expected 1, 2, 4, 8 or 16)"
             )));
+        }
+        let width = params.width as usize;
+        let height = params.height as usize;
+        let channels = raw_channel_count(params, data.len());
+        let row_bytes = (width * channels * bpc as usize).div_ceil(8);
+        let max = ((1u32 << bpc) - 1) as f64;
+        let mut out = Vec::with_capacity(width * height * channels);
+        for row in 0..height {
+            let row_start = row * row_bytes;
+            for i in 0..width * channels {
+                let sample = read_sample(data, row_start, i, bpc);
+                let v8 = match bpc {
+                    8 => sample,
+                    16 => sample >> 8,
+                    _ => (sample as f64 * 255.0 / max).round() as u32,
+                };
+                out.push(v8.min(255) as u8);
+            }
         }
         Ok(Image {
             width: params.width,
             height: params.height,
             color_space: params.color_space,
-            bits_per_component: params.bits_per_component,
-            data: data.to_vec(),
+            bits_per_component: 8,
+            data: out,
         })
+    }
+}
+
+/// Number of interleaved components per pixel for a raw sample array. ICCBased
+/// spaces do not carry `/N` here, so the count is inferred from the byte length
+/// (preferring RGB when the data is ambiguous).
+fn raw_channel_count(params: &ImageParams, data_len: usize) -> usize {
+    if params.color_space != ColorSpace::ICCBased {
+        return params.color_space.channel_count();
+    }
+    let row_bits = params.width as usize * params.bits_per_component as usize;
+    let height = params.height as usize;
+    for n in [3usize, 1, 4] {
+        // Rows are byte-aligned, so this is a size heuristic only.
+        if (row_bits * n).div_ceil(8) * height <= data_len {
+            return n;
+        }
+    }
+    3
+}
+
+/// Reads sample `index` (0-based, within one row) of a row that starts at
+/// `row_start`. Samples are packed MSB-first; rows are byte-aligned. Missing
+/// data reads as zero so truncated streams still produce an image.
+fn read_sample(data: &[u8], row_start: usize, index: usize, bpc: u8) -> u32 {
+    match bpc {
+        16 => {
+            let pos = row_start + index * 2;
+            match (data.get(pos), data.get(pos + 1)) {
+                (Some(&hi), Some(&lo)) => ((hi as u32) << 8) | lo as u32,
+                _ => 0,
+            }
+        }
+        _ => {
+            let bit_off = index * bpc as usize;
+            let pos = row_start + bit_off / 8;
+            let shift = 8 - bpc as usize - bit_off % 8;
+            let mask = (1u32 << bpc) - 1;
+            data.get(pos).map(|&b| (b as u32 >> shift) & mask).unwrap_or(0)
+        }
     }
 }
 
@@ -239,12 +298,12 @@ impl Image {
                 }
             }
             ColorSpace::DeviceRGB => {
-                for px in self.data.chunks_exact(3).take(pixel_count) {
+                for px in self.data.as_chunks::<3>().0.iter().take(pixel_count) {
                     out.extend_from_slice(&[px[0], px[1], px[2], 255]);
                 }
             }
             ColorSpace::CalRGB => {
-                for px in self.data.chunks_exact(3).take(pixel_count) {
+                for px in self.data.as_chunks::<3>().0.iter().take(pixel_count) {
                     let (r, g, b) = cal_rgb_to_xyz(
                         px[0] as f64 / 255.0,
                         px[1] as f64 / 255.0,
@@ -256,7 +315,7 @@ impl Image {
                 }
             }
             ColorSpace::Lab => {
-                for px in self.data.chunks_exact(3).take(pixel_count) {
+                for px in self.data.as_chunks::<3>().0.iter().take(pixel_count) {
                     let xyz =
                         lab_to_xyz_d50(px[0] as f64, px[1] as f64 - 128.0, px[2] as f64 - 128.0);
                     let (r, g, b) = xyz_d50_to_srgb(xyz);
@@ -264,7 +323,7 @@ impl Image {
                 }
             }
             ColorSpace::DeviceCMYK => {
-                for px in self.data.chunks_exact(4).take(pixel_count) {
+                for px in self.data.as_chunks::<4>().0.iter().take(pixel_count) {
                     let color = crate::color::Color::cmyk(
                         px[0] as f64 / 255.0,
                         px[1] as f64 / 255.0,

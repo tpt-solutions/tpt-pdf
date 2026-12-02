@@ -4,11 +4,26 @@ use std::io::Read;
 
 pub const DEFAULT_LZW_EARLY_CHANGE: u8 = 1;
 
+/// Encode `data` with `filter`, using flate2's default compression level for
+/// FlateDecode. Use [`encode_stream_with_level`] to choose the level.
+///
+/// `Crypt` is the identity filter and returns the input unchanged.
+/// `Jbig2Decode` and `JpxDecode` are decode-only in this crate: encoding them
+/// returns [`crate::PdfError::Unsupported`].
 pub fn encode_stream(data: &[u8], filter: crate::Filter) -> crate::PdfResult<Vec<u8>> {
+    encode_stream_with_level(data, filter, flate2::Compression::default())
+}
+
+/// Like [`encode_stream`], but `level` controls FlateDecode compression
+/// (0 = store, 9 = best). The level has no effect on other filters.
+pub fn encode_stream_with_level(
+    data: &[u8],
+    filter: crate::Filter,
+    level: flate2::Compression,
+) -> crate::PdfResult<Vec<u8>> {
     match filter {
         crate::Filter::FlateDecode => {
-            let mut encoder =
-                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), level);
             std::io::Write::write_all(&mut encoder, data)
                 .map_err(|e| crate::PdfError::Parse(format!("Flate encode error: {}", e)))?;
             encoder
@@ -18,9 +33,10 @@ pub fn encode_stream(data: &[u8], filter: crate::Filter) -> crate::PdfResult<Vec
         crate::Filter::LzwDecode => Ok(encode_lzw(data, DEFAULT_LZW_EARLY_CHANGE)),
         crate::Filter::Ascii85Decode => Ok(encode_ascii85(data).into_bytes()),
         crate::Filter::AsciiHexDecode => Ok(encode_ascii_hex(data).into_bytes()),
-        crate::Filter::Jbig2Decode | crate::Filter::JpxDecode | crate::Filter::Crypt => Err(
-            crate::PdfError::Unsupported("Encoder for this filter is not implemented".into()),
-        ),
+        crate::Filter::Crypt => Ok(data.to_vec()),
+        crate::Filter::Jbig2Decode | crate::Filter::JpxDecode => Err(crate::PdfError::Unsupported(
+            format!("{:?} is decode-only in tpt-pdf-core", filter),
+        )),
     }
 }
 
@@ -47,21 +63,22 @@ pub fn decode_stream(stream: &crate::Stream) -> crate::PdfResult<Vec<u8>> {
                     .map_err(|e| crate::PdfError::Parse(format!("AsciiHexDecode error: {}", e)))?;
                 decoded
             }
+            // JBIG2 and JPX image codecs are not decoded by this crate. The
+            // render crate (tpt-pdf-render, via hayro) owns image decoding and
+            // this function returns a typed `Unsupported` error rather than
+            // guessing at the raw bytes, so callers can route the stream there.
             crate::Filter::Jbig2Decode => {
                 return Err(crate::PdfError::Unsupported(
-                    "Jbig2Decode not yet implemented".into(),
+                    "Jbig2Decode is not decoded in tpt-pdf-core; decode image streams with tpt-pdf-render".into(),
                 ));
             }
             crate::Filter::JpxDecode => {
                 return Err(crate::PdfError::Unsupported(
-                    "JpxDecode not yet implemented".into(),
+                    "JpxDecode is not decoded in tpt-pdf-core; decode image streams with tpt-pdf-render".into(),
                 ));
             }
-            crate::Filter::Crypt => {
-                return Err(crate::PdfError::Unsupported(
-                    "Crypt not yet implemented".into(),
-                ));
-            }
+            // Crypt is the identity filter: the stream bytes pass through.
+            crate::Filter::Crypt => data,
         };
     }
     Ok(data)

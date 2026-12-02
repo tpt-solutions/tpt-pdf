@@ -1,4 +1,5 @@
 use lopdf::{Dictionary, Object, Stream};
+use std::collections::HashMap;
 use std::io::Write;
 use tpt_pdf_core::object::Rect;
 use tpt_pdf_core::PdfDocument;
@@ -346,11 +347,10 @@ impl PdfBuilder {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         let doc = lopdf::Document::with_version("1.7");
-        let mut fonts = Vec::new();
-        fonts.push(FontDescriptor {
+        let fonts = vec![FontDescriptor {
             name: "F1".to_string(),
             base_font: "Helvetica".to_string(),
-        });
+        }];
         Self {
             document: doc,
             pages: Vec::new(),
@@ -399,6 +399,23 @@ impl PdfBuilder {
 
         let fonts = std::mem::take(&mut self.fonts);
         let tt_fonts = std::mem::take(&mut self.tt_fonts);
+        // Width sources for text estimates: base-14 AFM tables first, then
+        // registered TrueType programs (which take precedence on name clashes).
+        let mut text_metrics: HashMap<String, FontWidths> = fonts
+            .iter()
+            .filter_map(|font| {
+                crate::afm::base14_widths(&font.base_font)
+                    .map(|table| (font.name.clone(), FontWidths::Standard(table)))
+            })
+            .collect();
+        for (name, program) in &tt_fonts {
+            text_metrics.insert(
+                name.clone(),
+                FontWidths::TrueType(TtMetrics {
+                    font_bytes: program.font_bytes.clone(),
+                }),
+            );
+        }
         let mut font_objects = Vec::new();
         for font in &fonts {
             let font_obj_id = self.next_object_id();
@@ -450,6 +467,7 @@ impl PdfBuilder {
                 &mut self.document,
                 &mut self.next_id,
                 &mut self.image_counter,
+                &text_metrics,
             )?;
             let content_stream = Stream::new(Dictionary::new(), content_data);
             self.document
@@ -603,12 +621,66 @@ fn write_stroke_color_operator(buf: &mut Vec<u8>, color: &Color) {
     writeln!(buf, "{} {} {} RG", color.r, color.g, color.b).unwrap();
 }
 
+/// Advance-width source for a font resource, used only to estimate text width.
+enum FontWidths {
+    /// A registered TrueType font; widths are read from its `hmtx` table.
+    TrueType(TtMetrics),
+    /// A base-14 font; widths are the AFM table for codes 32..=126.
+    Standard(&'static [u16; 95]),
+}
+
+impl FontWidths {
+    /// Width of `text` at `size` points, or `None` when no table applies.
+    fn text_width(&self, text: &str, size: f64) -> Option<f64> {
+        match self {
+            FontWidths::TrueType(metrics) => metrics.text_width(text, size),
+            FontWidths::Standard(table) => {
+                // Characters outside 32..=126 use 500 units (0.5 em).
+                let total: f64 = text
+                    .chars()
+                    .map(|c| match u32::from(c) {
+                        code @ 32..=126 => f64::from(table[(code - 32) as usize]),
+                        _ => 500.0,
+                    })
+                    .sum();
+                Some(total * size / 1000.0)
+            }
+        }
+    }
+}
+
+/// Advance-width source for a registered TrueType font. Widths are read
+/// from the font's `hmtx` table through ttf-parser.
+struct TtMetrics {
+    font_bytes: Vec<u8>,
+}
+
+impl TtMetrics {
+    /// Width of `text` at `size` points, or `None` if the font cannot be parsed.
+    fn text_width(&self, text: &str, size: f64) -> Option<f64> {
+        let face = ttf_parser::Face::parse(&self.font_bytes, 0).ok()?;
+        let units_per_em = f64::from(face.units_per_em());
+        if units_per_em <= 0.0 {
+            return None;
+        }
+        let total: f64 = text
+            .chars()
+            .map(|c| {
+                let glyph = face.glyph_index(c).unwrap_or(ttf_parser::GlyphId(0));
+                f64::from(face.glyph_hor_advance(glyph).unwrap_or(0))
+            })
+            .sum();
+        Some(total * size / units_per_em)
+    }
+}
+
 fn serialize_content(
     elements: &[ContentElement],
     xobjects: &mut Dictionary,
     doc: &mut lopdf::Document,
     next_id: &mut u32,
     image_counter: &mut u32,
+    text_metrics: &HashMap<String, FontWidths>,
 ) -> crate::PdfResult<Vec<u8>> {
     let mut buf = Vec::new();
     for element in elements {
@@ -629,7 +701,8 @@ fn serialize_content(
                     escape_pdf_string(text)
                 )?;
                 if style.underline {
-                    let w = approximate_text_width(text, style.size);
+                    let metrics = text_metrics.get(&style.font);
+                    let w = approximate_text_width(text, style.size, metrics);
                     let y = position.y - 2.0;
                     writeln!(buf, "{} {} m {} {} l S", position.x, y, position.x + w, y)?;
                 }
@@ -801,9 +874,15 @@ fn render_table(buf: &mut Vec<u8>, table: &TableBuilder) -> crate::PdfResult<()>
     Ok(())
 }
 
-fn approximate_text_width(text: &str, size: f64) -> f64 {
-    let char_w = size * 0.5;
-    text.chars().count() as f64 * char_w
+/// Width of `text` at `size` points. Uses the real advance widths when the
+/// font program is registered with [`PdfBuilder::add_embedded_ttf`], and the
+/// AFM tables in `afm.rs` for Helvetica, Times-Roman and Courier. Other fonts
+/// fall back to a flat 0.5 em per character estimate.
+fn approximate_text_width(text: &str, size: f64, metrics: Option<&FontWidths>) -> f64 {
+    if let Some(width) = metrics.and_then(|m| m.text_width(text, size)) {
+        return width;
+    }
+    text.chars().count() as f64 * size * 0.5
 }
 
 fn premultiply_rgba(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
@@ -824,4 +903,52 @@ fn premultiply_rgba(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
         out.push(a);
     }
     out
+}
+
+#[cfg(test)]
+mod metrics_tests {
+    use super::*;
+
+    fn system_font() -> Option<Vec<u8>> {
+        [
+            "C:/Windows/Fonts/arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ]
+        .iter()
+        .find_map(|p| std::fs::read(p).ok())
+    }
+
+    #[test]
+    fn registered_font_widths_come_from_hmtx() {
+        let Some(font_bytes) = system_font() else {
+            eprintln!("skipping: no system TrueType font");
+            return;
+        };
+        let metrics = TtMetrics { font_bytes };
+        let narrow = metrics.text_width("i", 10.0).expect("parse font");
+        let wide = metrics.text_width("M", 10.0).expect("parse font");
+        assert!(narrow > 0.0 && wide > narrow, "i={narrow} M={wide}");
+        // The estimate path is only used when no metrics are registered.
+        assert_eq!(approximate_text_width("ab", 10.0, None), 10.0);
+        let registered = FontWidths::TrueType(metrics);
+        assert_eq!(
+            approximate_text_width("M", 10.0, Some(&registered)),
+            wide,
+            "registered metrics take precedence"
+        );
+    }
+
+    #[test]
+    fn base14_widths_use_afm_tables() {
+        let helvetica = FontWidths::Standard(crate::afm::base14_widths("Helvetica").unwrap());
+        // 'i' is 222/1000 em in Helvetica: 2.22 pt at 10 pt.
+        assert!((approximate_text_width("i", 10.0, Some(&helvetica)) - 2.22).abs() < 1e-9);
+        let times = FontWidths::Standard(crate::afm::base14_widths("Times-Roman").unwrap());
+        // 'M' is 889/1000 em in Times-Roman.
+        assert!((approximate_text_width("M", 10.0, Some(&times)) - 8.89).abs() < 1e-9);
+        // Courier is 600 units for every glyph.
+        let courier = FontWidths::Standard(crate::afm::base14_widths("Courier").unwrap());
+        assert!((approximate_text_width("iM", 10.0, Some(&courier)) - 12.0).abs() < 1e-9);
+    }
 }

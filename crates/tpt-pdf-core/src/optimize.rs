@@ -21,9 +21,9 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use lopdf::{Dictionary, Object, Stream};
+use lopdf::{Dictionary, Object};
 
-use crate::compression::{decode_stream, encode_stream};
+use crate::compression::{decode_stream, encode_stream_with_level};
 use crate::error::{PdfError, PdfResult};
 use crate::PdfDocument;
 use crate::{Filter, Stream as CoreStream};
@@ -57,7 +57,7 @@ impl SizeReport {
 /// `level` is forwarded to flate2 (0 = none, 9 = best, 6 = default).
 pub fn recompress_streams(
     doc: &mut PdfDocument,
-    _level: flate2::Compression,
+    level: flate2::Compression,
 ) -> PdfResult<SizeReport> {
     let inner = doc
         .inner
@@ -101,7 +101,7 @@ pub fn recompress_streams(
             Ok(d) => d,
             Err(_) => continue,
         };
-        let recompressed = match encode_stream(&decoded, Filter::FlateDecode) {
+        let recompressed = match encode_stream_with_level(&decoded, Filter::FlateDecode, level) {
             Ok(r) => r,
             Err(_) => continue,
         };

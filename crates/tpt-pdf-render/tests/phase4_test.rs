@@ -90,8 +90,8 @@ fn encode_op(op: &PdfOperator, out: &mut String) {
     match op {
         BeginText => out.push_str("BT"),
         EndText => out.push_str("ET"),
-        SaveState => out.push_str("q"),
-        RestoreState => out.push_str("Q"),
+        SaveState => out.push('q'),
+        RestoreState => out.push('Q'),
         ConcatenateMatrix(a, b, c, d, e, f) => {
             out.push_str(&format!("{a} {b} {c} {d} {e} {f} cm"));
         }
@@ -107,14 +107,14 @@ fn encode_op(op: &PdfOperator, out: &mut String) {
         }
         MoveTo(x, y) => out.push_str(&format!("{x} {y} m")),
         LineTo(x, y) => out.push_str(&format!("{x} {y} l")),
-        ClosePath => out.push_str("h"),
+        ClosePath => out.push('h'),
         Rectangle(x, y, w, h) => out.push_str(&format!("{x} {y} {w} {h} re")),
-        Stroke => out.push_str("S"),
+        Stroke => out.push('S'),
         Fill(rule) => out.push_str(if rule.0 == "EvenOdd" { "f*" } else { "f" }),
         FillAndStroke(rule) => {
             out.push_str(if rule.0 == "EvenOdd" { "B*" } else { "B" })
         }
-        EndPath => out.push_str("n"),
+        EndPath => out.push('n'),
         Clip(rule) => out.push_str(if rule.0 == "EvenOdd" { "W*" } else { "W" }),
         EvenOddClip => out.push_str("W*"),
         DrawXObject(_) => {}
@@ -125,7 +125,7 @@ fn encode_op(op: &PdfOperator, out: &mut String) {
 
 fn count_pixels_of_color(bmp: &Bitmap, pred: impl Fn(u8, u8, u8) -> bool) -> usize {
     bmp.data
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .filter(|px| pred(px[0], px[1], px[2]))
         .count()
 }
@@ -256,8 +256,10 @@ fn blend_mode_multiply_darkens_overlay() {
             anti_alias: false,
         },
     );
-    let mut opts = PaintOptions::default();
-    opts.blend_mode = tiny_skia::BlendMode::Multiply;
+    let opts = PaintOptions {
+        blend_mode: tiny_skia::BlendMode::Multiply,
+        ..PaintOptions::default()
+    };
     target.fill_path(&path, Color::rgb(0.0, 0.0, 1.0), opts);
     let bmp = target.into_bitmap();
     let idx = (5 * 40 + 5) * 4;
@@ -272,8 +274,10 @@ fn blend_mode_multiply_darkens_overlay() {
 fn paint_options_opacity_scales_alpha() {
     let mut target = BitmapRenderTarget::new(20, 20, 72.0).unwrap();
     let path = rect_path(0.0, 0.0, 20.0, 20.0);
-    let mut opts = PaintOptions::default();
-    opts.opacity = 0.5;
+    let opts = PaintOptions {
+        opacity: 0.5,
+        ..PaintOptions::default()
+    };
     target.fill_path(&path, Color::rgb(0.0, 0.0, 0.0), opts);
     let bmp = target.into_bitmap();
     // White background blended 50/50 with black -> mid gray.
@@ -361,12 +365,12 @@ fn radial_shading_mixes_c0_and_c1() {
     let cy = (image.height / 2) as usize;
     let centre_idx = (cy * image.width as usize + cx) * 4;
     let corner_idx = 0;
-    let centre_lum = (image.data[centre_idx] as u32
+    let centre_lum = image.data[centre_idx] as u32
         + image.data[centre_idx + 1] as u32
-        + image.data[centre_idx + 2] as u32);
-    let corner_lum = (image.data[corner_idx] as u32
+        + image.data[centre_idx + 2] as u32;
+    let corner_lum = image.data[corner_idx] as u32
         + image.data[corner_idx + 1] as u32
-        + image.data[corner_idx + 2] as u32);
+        + image.data[corner_idx + 2] as u32;
     assert!(
         centre_lum >= corner_lum,
         "centre {centre_lum} should be >= corner {corner_lum}"
@@ -546,43 +550,6 @@ fn anti_aliasing_toggle_does_not_crash_on_composite() {
 
 // ---------------------------------------- end-to-end: render a real PDF
 
-fn write_pdf_with_page_bytes(page_obj_id: u32, contents: &[u8], resources: &Dictionary) -> Vec<u8> {
-    let mut doc = lopdf::Document::with_version("1.7");
-    let mut content_stream = lopdf::Stream::new(Dictionary::new(), contents.to_vec());
-    content_stream
-        .dict
-        .set(b"Filter", Object::Name(b"FlateDecode".to_vec()));
-    let content_id = doc.add_object(content_stream);
-    let page_dict = Dictionary::from_iter(vec![
-        (b"Type".to_vec(), Object::Name(b"Page".to_vec())),
-        (
-            b"MediaBox".to_vec(),
-            Object::Array(vec![
-                Object::Real(0.0),
-                Object::Real(0.0),
-                Object::Real(100.0),
-                Object::Real(100.0),
-            ]),
-        ),
-        (b"Contents".to_vec(), Object::Reference(content_id)),
-        (b"Resources".to_vec(), Object::Dictionary(resources.clone())),
-    ]);
-    let page_id = doc.add_object(page_dict);
-    let pages_id = doc.add_object(Dictionary::from_iter(vec![
-        (b"Type".to_vec(), Object::Name(b"Pages".to_vec())),
-        (b"Kids".to_vec(), Object::Array(vec![Object::Reference(page_id)])),
-        (b"Count".to_vec(), Object::Integer(1)),
-    ]));
-    let catalog_id = doc.add_object(Dictionary::from_iter(vec![
-        (b"Type".to_vec(), Object::Name(b"Catalog".to_vec())),
-        (b"Pages".to_vec(), Object::Reference(pages_id)),
-    ]));
-    doc.trailer.set(b"Root", Object::Reference(catalog_id));
-    let mut buf = Vec::new();
-    doc.save_to(&mut buf).unwrap();
-    buf
-}
-
 #[test]
 fn paint_shading_by_ref_draws_into_bitmap() {
     // Direct test: build a doc with a linear shading, paint it into a small
@@ -621,7 +588,7 @@ fn paint_shading_by_ref_draws_into_bitmap() {
     let bmp = target.into_bitmap();
     let non_white = bmp
         .data
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .filter(|px| px[0] < 250 || px[1] < 250 || px[2] < 250)
         .count();
     assert!(non_white > 0, "shading produced no visible pixels");
@@ -707,11 +674,11 @@ fn can_load_and_render_a_pdf_with_a_clip_path_and_gradient() {
     // pixels exist).
     let non_white = bmp
         .data
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .filter(|px| px[0] < 250 || px[1] < 250 || px[2] < 250)
         .count();
-    let red_count = bmp.data.chunks_exact(4).filter(|px| px[0] > 200 && px[2] < 50).count();
-    let blue_count = bmp.data.chunks_exact(4).filter(|px| px[0] < 50 && px[2] > 200).count();
+    let red_count = bmp.data.as_chunks::<4>().0.iter().filter(|px| px[0] > 200 && px[2] < 50).count();
+    let blue_count = bmp.data.as_chunks::<4>().0.iter().filter(|px| px[0] < 50 && px[2] > 200).count();
     eprintln!(
         "bmp {}x{}: non_white={non_white} red={red_count} blue={blue_count}",
         bmp.width, bmp.height

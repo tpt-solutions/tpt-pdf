@@ -17,6 +17,16 @@
 //!   - `pdf_render_page(doc_id, page_1_indexed, dpi?)` — render a
 //!     page to a base64-encoded PNG so the model can see it.
 //!   - `pdf_search(doc_id, query, page_1_indexed?)` — keyword search.
+//!   - `pdf_tables(doc_id, page_1_indexed?)` — detected tables as JSON.
+//!   - `pdf_to_markdown(doc_id)` — whole document as Markdown.
+//!   - `pdf_compliance_check(doc_id)` — combined compliance report.
+//!   - `pdf_sign_status(doc_id)` — digital signature status (integrity,
+//!     not trust).
+//!   - `pdf_redact(path, output_path, page_1_indexed, rects)` — draws
+//!     redaction boxes into a new file. It does not remove underlying text.
+//!   - `pdf_ocr(doc_id, page_1_indexed, dpi?)` — only listed when built
+//!     with the `ocr-tesseract` feature; otherwise calls fail with a
+//!     JSON-RPC error.
 //!
 //! [Model Context Protocol]: https://modelcontextprotocol.io/
 
@@ -28,7 +38,7 @@ use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
 
 use tpt_pdf_core::PdfDocument;
-use tpt_pdf_intelligence::TextExtractor;
+use tpt_pdf_intelligence::{FormatConverter, TextExtractor};
 use tpt_pdf_render::PageRenderer;
 use crate::search::{search as full_search, search_page as page_search};
 
@@ -46,7 +56,6 @@ struct DocEntry {
 /// A JSON-RPC 2.0 request frame.
 #[derive(Debug, Deserialize)]
 struct RpcRequest {
-    jsonrpc: String,
     #[serde(default)]
     id: Value,
     method: String,
@@ -149,7 +158,11 @@ fn handle_request(req: RpcRequest, state: &Arc<Mutex<ServerState>>) -> RpcRespon
             }),
         ),
         "ping" => RpcResponse::ok(req.id, json!({})),
-        "tools/list" => RpcResponse::ok(req.id, json!({"tools": tool_definitions()})),
+        "tools/list" => {
+            let mut tools = tool_definitions();
+            tools.extend(extra_tool_definitions());
+            RpcResponse::ok(req.id, json!({"tools": tools}))
+        }
         "tools/call" => match req.params {
             Value::Object(map) => {
                 let name = map
@@ -157,6 +170,13 @@ fn handle_request(req: RpcRequest, state: &Arc<Mutex<ServerState>>) -> RpcRespon
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                if name == "pdf_ocr" && !crate::ocr::tesseract_available() {
+                    return RpcResponse::err(
+                        req.id,
+                        -32000,
+                        "tool pdf_ocr requires a build with the `ocr-tesseract` feature and the tesseract CLI installed",
+                    );
+                }
                 let arguments = map.get("arguments").cloned().unwrap_or(Value::Object(Default::default()));
                 let result = call_tool(&name, arguments, state);
                 match result {
@@ -255,6 +275,12 @@ fn call_tool(name: &str, args: Value, state: &Arc<Mutex<ServerState>>) -> Result
         "pdf_extract_text" => tool_pdf_extract_text(args, state),
         "pdf_render_page" => tool_pdf_render_page(args, state),
         "pdf_search" => tool_pdf_search(args, state),
+        "pdf_tables" => tool_pdf_tables(args, state),
+        "pdf_to_markdown" => tool_pdf_to_markdown(args, state),
+        "pdf_compliance_check" => tool_pdf_compliance_check(args, state),
+        "pdf_sign_status" => tool_pdf_sign_status(args, state),
+        "pdf_redact" => tool_pdf_redact(args),
+        "pdf_ocr" => tool_pdf_ocr(args, state),
         other => Err(format!("unknown tool: {other}")),
     }
 }
@@ -542,56 +568,51 @@ mod tests {
 
     #[test]
     fn round_trip_open_extract_close() {
-        // Write the fixture to a temp file so pdf_open can read it.
+        // Each `run` call is one server session, so the whole round trip goes
+        // through a single input stream.
         let tmp = std::env::temp_dir().join(format!(
             "tpt-pdf-mcp-{}-{}.pdf",
             std::process::id(),
             unique_suffix_helper()
         ));
         std::fs::write(&tmp, build_pdf_bytes()).unwrap();
+        let path_json = serde_json::to_string(&tmp.to_string_lossy()).unwrap();
+        let call = |id: u64, name: &str, args: Value| {
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                   "params": {"name": name, "arguments": args}})
+        };
+        let rx = [
+            call(3, "pdf_open", json!({"path": serde_json::from_str::<Value>(&path_json).unwrap()})),
+            call(4, "pdf_list_pages", json!({"doc_id": "doc_0"})),
+            call(5, "pdf_extract_text", json!({"doc_id": "doc_0", "page_1_indexed": 1})),
+            call(6, "pdf_render_page", json!({"doc_id": "doc_0", "page_1_indexed": 1, "dpi": 72})),
+            call(7, "pdf_close", json!({"doc_id": "doc_0"})),
+            call(8, "pdf_close", json!({"doc_id": "doc_0"})),
+        ];
+        let input: String = rx.iter().map(|r| format!("{r}
+")).collect();
+        let mut output = Vec::new();
+        run(std::io::Cursor::new(input.as_bytes()), &mut output).unwrap();
+        let responses: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(responses.len(), 6);
+        let payload = |i: usize| -> Value {
+            assert_eq!(responses[i]["result"]["isError"], json!(false), "{}", responses[i]);
+            serde_json::from_str(responses[i]["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap()
+        };
 
-        let path_str = tmp.to_string_lossy().to_string();
-        let path_json = serde_json::to_string(&path_str).unwrap();
-        // Open
-        let open = send(&format!(
-            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"pdf_open","arguments":{{"path":{path_json}}}}}}}"#
-        ));
-        assert!(open.contains("\"doc_id\""));
-        let doc_id_pos = open.find("\"doc_id\"").unwrap();
-        let id_start = open[doc_id_pos..].find(':').unwrap() + doc_id_pos + 2;
-        let id_end = open[id_start..].find('"').unwrap() + id_start;
-        let doc_id = open[id_start..id_end].to_string();
-        assert!(doc_id.starts_with("doc_"));
-
-        // List pages
-        let list = send(&format!(
-            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"pdf_list_pages","arguments":{{"doc_id":"{doc_id}"}}}}}}"#
-        ));
-        assert!(list.contains("\"page_count\":1"));
-
-        // Extract text
-        let extract = send(&format!(
-            r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"pdf_extract_text","arguments":{{"doc_id":"{doc_id}","page_1_indexed":1}}}}}}"#
-        ));
-        assert!(extract.contains("mcp smoke"));
-
-        // Render page
-        let render = send(&format!(
-            r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"pdf_render_page","arguments":{{"doc_id":"{doc_id}","page_1_indexed":1,"dpi":72}}}}}}"#
-        ));
-        assert!(render.contains("\"png_b64\""));
-
-        // Close
-        let close = send(&format!(
-            r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"pdf_close","arguments":{{"doc_id":"{doc_id}"}}}}}}"#
-        ));
-        assert!(close.contains("closed"));
-
-        // Re-close should error.
-        let again = send(&format!(
-            r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"pdf_close","arguments":{{"doc_id":"{doc_id}"}}}}}}"#
-        ));
-        assert!(again.contains("isError\":true") || again.contains("not found"));
+        assert_eq!(payload(0)["doc_id"], json!("doc_0"));
+        assert_eq!(payload(1)["page_count"], json!(1));
+        let text = responses[2]["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("mcp smoke"), "extract text was {text:?}");
+        assert!(payload(3)["png_b64"].is_string());
+        assert_eq!(responses[4]["result"]["isError"], json!(false));
+        // Second close of the same doc id is an error.
+        assert_eq!(responses[5]["result"]["isError"], json!(true));
 
         std::fs::remove_file(&tmp).ok();
     }
@@ -613,10 +634,466 @@ mod tests {
     }
 }
 
+#[cfg(test)]
 fn unique_suffix() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0)
+}
+
+// =====================================================================
+// Phase 11.E tools: tables, markdown, compliance, signatures, redaction, OCR
+// =====================================================================
+
+/// Tool definitions added in Phase 11. `pdf_ocr` is only listed when the
+/// `ocr-tesseract` feature is compiled in.
+fn extra_tool_definitions() -> Vec<ToolDef> {
+    let mut defs = vec![
+        ToolDef {
+            name: "pdf_tables",
+            description: "Detect tables on a page (or every page if page_1_indexed is omitted). Returns JSON {tables: [{page_1_indexed, bbox, has_header, rows}]}, where rows is a list of cell-text lists.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "doc_id": {"type": "string"},
+                    "page_1_indexed": {"type": "integer", "minimum": 1},
+                },
+                "required": ["doc_id"],
+            }),
+        },
+        ToolDef {
+            name: "pdf_to_markdown",
+            description: "Convert the whole document to Markdown. Returns JSON {markdown}.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {"doc_id": {"type": "string"}},
+                "required": ["doc_id"],
+            }),
+        },
+        ToolDef {
+            name: "pdf_compliance_check",
+            description: "Run the combined compliance report (PDF/UA checks, structure, fonts, encryption). Returns the ComplianceReport as JSON.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {"doc_id": {"type": "string"}},
+                "required": ["doc_id"],
+            }),
+        },
+        ToolDef {
+            name: "pdf_sign_status",
+            description: "Report every digital signature in the document: signer, byte range, digest and integrity checks. Trust (certificate chain) is not validated. Returns JSON {signature_count, signatures}.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {"doc_id": {"type": "string"}},
+                "required": ["doc_id"],
+            }),
+        },
+        ToolDef {
+            name: "pdf_redact",
+            description: "Draw opaque black redaction rectangles on one page of the file at `path` and write the result to `output_path` (which must differ from `path`). Rectangles are [x1,y1,x2,y2] in PDF user space. WARNING: this only overlays boxes and adds /Redact annotations; the text under the boxes is NOT removed from the content stream. Returns a JSON report.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Absolute path to the input PDF."},
+                    "output_path": {"type": "string", "description": "Where to write the redacted PDF."},
+                    "page_1_indexed": {"type": "integer", "minimum": 1},
+                    "rects": {
+                        "type": "array",
+                        "items": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
+                    },
+                },
+                "required": ["path", "output_path", "page_1_indexed", "rects"],
+            }),
+        },
+    ];
+    if crate::ocr::tesseract_available() {
+        defs.push(ToolDef {
+            name: "pdf_ocr",
+            description: "Run OCR on a page with the Tesseract engine. Returns the OcrPageResult as JSON.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "doc_id": {"type": "string"},
+                    "page_1_indexed": {"type": "integer", "minimum": 1},
+                    "dpi": {"type": "number", "default": 300},
+                },
+                "required": ["doc_id", "page_1_indexed"],
+            }),
+        });
+    }
+    defs
+}
+
+fn tool_pdf_tables(args: Value, state: &Arc<Mutex<ServerState>>) -> Result<String, String> {
+    let only_page = args
+        .get("page_1_indexed")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize);
+    with_doc(&args, state, |entry| {
+        let extractor = TextExtractor::new().with_table_detection(true);
+        let pages: Vec<usize> = match only_page {
+            Some(p) => vec![p],
+            None => (1..=entry.doc.page_count()).collect(),
+        };
+        let mut tables = Vec::new();
+        for p in pages {
+            let page = entry
+                .doc
+                .get_page(p)
+                .map_err(|e| format!("page {p}: {e}"))?;
+            let found = extractor
+                .extract_tables(&page, &entry.doc)
+                .map_err(|e| format!("page {p}: table detection failed: {e}"))?;
+            for t in found {
+                let rows: Vec<Vec<&str>> = t
+                    .rows
+                    .iter()
+                    .map(|row| row.iter().map(|c| c.text.as_str()).collect())
+                    .collect();
+                tables.push(json!({
+                    "page_1_indexed": p,
+                    "bbox": [t.bbox.x1, t.bbox.y1, t.bbox.x2, t.bbox.y2],
+                    "has_header": t.has_header,
+                    "rows": rows,
+                }));
+            }
+        }
+        Ok(serde_json::to_string(&json!({"tables": tables})).unwrap())
+    })
+}
+
+fn tool_pdf_to_markdown(args: Value, state: &Arc<Mutex<ServerState>>) -> Result<String, String> {
+    with_doc(&args, state, |entry| {
+        let markdown = FormatConverter::pdf_to_markdown(&entry.doc)
+            .map_err(|e| format!("markdown conversion failed: {e}"))?;
+        Ok(serde_json::to_string(&json!({"markdown": markdown})).unwrap())
+    })
+}
+
+fn tool_pdf_compliance_check(args: Value, state: &Arc<Mutex<ServerState>>) -> Result<String, String> {
+    with_doc(&args, state, |entry| {
+        let report = crate::compliance_report::run_compliance_report(&entry.doc, None);
+        Ok(serde_json::to_string(&report).unwrap())
+    })
+}
+
+fn tool_pdf_sign_status(args: Value, state: &Arc<Mutex<ServerState>>) -> Result<String, String> {
+    with_doc(&args, state, |entry| {
+        let bytes = std::fs::read(&entry.path).map_err(|e| format!("read {:?}: {e}", entry.path))?;
+        let reports = tpt_pdf_generation::signatures::signature_status(&bytes, &entry.doc)
+            .map_err(|e| format!("signature check failed: {e}"))?;
+        let signatures: Vec<Value> = reports
+            .iter()
+            .map(|r| {
+                json!({
+                    "index": r.index,
+                    "signer": r.signer,
+                    "byte_range": r.byte_range,
+                    "signed_digest_sha256": r.signed_digest.map(|d| d.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+                    "signing_time": r.signing_time,
+                    "digest_matches": r.digest_matches,
+                    "integrity_ok": r.integrity_ok,
+                    "reason": r.reason,
+                })
+            })
+            .collect();
+        Ok(serde_json::to_string(&json!({
+            "signature_count": signatures.len(),
+            "signatures": signatures,
+        }))
+        .unwrap())
+    })
+}
+
+/// Stateless: operates on a file path, not an open doc, and writes a new file.
+fn tool_pdf_redact(args: Value) -> Result<String, String> {
+    let input = arg_string(&args, "path")?;
+    let output = arg_string(&args, "output_path")?;
+    if std::path::Path::new(&input) == std::path::Path::new(&output) {
+        return Err("output_path must differ from path; refusing to overwrite the input".into());
+    }
+    let page = arg_u64(&args, "page_1_indexed", None)? as usize;
+    let raw_rects = args
+        .get("rects")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "missing required argument: rects".to_string())?;
+    let mut rects = Vec::with_capacity(raw_rects.len());
+    for r in raw_rects {
+        let coords = r
+            .as_array()
+            .filter(|a| a.len() == 4)
+            .ok_or_else(|| "each rect must be [x1, y1, x2, y2]".to_string())?;
+        let mut rect = [0.0f64; 4];
+        for (slot, v) in rect.iter_mut().zip(coords) {
+            *slot = v
+                .as_f64()
+                .ok_or_else(|| "rect coordinates must be numbers".to_string())?;
+        }
+        rects.push(rect);
+    }
+
+    let bytes = std::fs::read(&input).map_err(|e| format!("read {input:?}: {e}"))?;
+    let mut doc = PdfDocument::load(&bytes).map_err(|e| format!("load failed: {e}"))?;
+    let mut redactions = tpt_pdf_core::redact::PageRedactions::new(page);
+    for rect in &rects {
+        redactions.add(*rect);
+    }
+    let written = tpt_pdf_core::redact::commit(&mut doc, &redactions)
+        .map_err(|e| format!("redact failed: {e}"))?;
+    let mut buf = Vec::new();
+    doc.save(&mut buf).map_err(|e| format!("serialise failed: {e}"))?;
+    std::fs::write(&output, buf).map_err(|e| format!("write {output:?}: {e}"))?;
+
+    Ok(serde_json::to_string(&json!({
+        "input": input,
+        "output": output,
+        "page_1_indexed": page,
+        "rects_requested": rects.len(),
+        "rects_written": written,
+        "note": "opaque rectangles were drawn over the page; the underlying text is not removed",
+    }))
+    .unwrap())
+}
+
+fn tool_pdf_ocr(args: Value, state: &Arc<Mutex<ServerState>>) -> Result<String, String> {
+    let page = arg_u64(&args, "page_1_indexed", None)? as usize;
+    let dpi = arg_f64(&args, "dpi", 300.0)?;
+    with_doc(&args, state, |entry| {
+        let engine = crate::ocr::default_ocr_engine();
+        let result = crate::ocr::ocr_page(&entry.doc, page, dpi, engine.as_ref())
+            .map_err(|e| format!("ocr failed: {e}"))?;
+        Ok(serde_json::to_string(&result).unwrap())
+    })
+}
+
+#[cfg(test)]
+mod phase11_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    /// One-page PDF with a text line, built with lopdf (no fixtures needed).
+    fn sample_pdf() -> Vec<u8> {
+        let mut doc = lopdf::Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let content = b"BT /F1 18 Tf 72 720 Td (phase eleven) Tj ET".to_vec();
+        let content_id = doc.add_object(lopdf::Stream::new(lopdf::Dictionary::new(), content));
+        let mut font = lopdf::Dictionary::new();
+        font.set("Type", lopdf::Object::Name(b"Font".to_vec()));
+        font.set("Subtype", lopdf::Object::Name(b"Type1".to_vec()));
+        font.set("BaseFont", lopdf::Object::Name(b"Helvetica".to_vec()));
+        let font_id = doc.add_object(lopdf::Object::Dictionary(font));
+        let mut fonts = lopdf::Dictionary::new();
+        fonts.set("F1", lopdf::Object::Reference(font_id));
+        let mut resources = lopdf::Dictionary::new();
+        resources.set("Font", lopdf::Object::Dictionary(fonts));
+        let mut page = lopdf::Dictionary::new();
+        page.set("Type", lopdf::Object::Name(b"Page".to_vec()));
+        page.set("Parent", lopdf::Object::Reference(pages_id));
+        page.set(
+            "MediaBox",
+            lopdf::Object::Array(vec![0.into(), 0.into(), 612.into(), 792.into()]),
+        );
+        page.set("Resources", lopdf::Object::Dictionary(resources));
+        page.set("Contents", lopdf::Object::Reference(content_id));
+        let page_id = doc.add_object(lopdf::Object::Dictionary(page));
+        let mut pages = lopdf::Dictionary::new();
+        pages.set("Type", lopdf::Object::Name(b"Pages".to_vec()));
+        pages.set("Count", lopdf::Object::Integer(1));
+        pages.set("Kids", lopdf::Object::Array(vec![lopdf::Object::Reference(page_id)]));
+        doc.objects.insert(pages_id, lopdf::Object::Dictionary(pages));
+        let mut catalog = lopdf::Dictionary::new();
+        catalog.set("Type", lopdf::Object::Name(b"Catalog".to_vec()));
+        catalog.set("Pages", lopdf::Object::Reference(pages_id));
+        let catalog_id = doc.add_object(lopdf::Object::Dictionary(catalog));
+        doc.trailer.set("Root", lopdf::Object::Reference(catalog_id));
+        let mut buf = Vec::new();
+        doc.save_to(&mut buf).unwrap();
+        buf
+    }
+
+    /// Run one JSON-RPC session (each line is a request) and return the parsed responses.
+    fn session(lines: &[Value]) -> Vec<Value> {
+        let rx: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        let mut output = Vec::new();
+        run(Cursor::new(rx.as_bytes()), &mut output).unwrap();
+        String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    fn call(id: u64, name: &str, arguments: Value) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+               "params": {"name": name, "arguments": arguments}})
+    }
+
+    /// Parse the JSON text payload of a successful tools/call response.
+    fn payload(resp: &Value) -> Value {
+        assert_eq!(resp["result"]["isError"], json!(false), "tool error: {resp}");
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str(text).unwrap()
+    }
+
+    fn open(id: u64, path: &str) -> Value {
+        call(id, "pdf_open", json!({"path": path}))
+    }
+
+    fn write_temp_pdf(dir: &std::path::Path, name: &str) -> String {
+        let path = dir.join(name);
+        std::fs::write(&path, sample_pdf()).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn tool_names() -> Vec<String> {
+        let resp = session(&[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})]);
+        resp[0]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn tools_list_has_phase11_tools() {
+        let names = tool_names();
+        for expected in [
+            "pdf_open",
+            "pdf_close",
+            "pdf_list_pages",
+            "pdf_extract_text",
+            "pdf_render_page",
+            "pdf_search",
+            "pdf_tables",
+            "pdf_to_markdown",
+            "pdf_compliance_check",
+            "pdf_sign_status",
+            "pdf_redact",
+        ] {
+            assert!(names.iter().any(|n| n == expected), "missing {expected}");
+        }
+        assert_eq!(
+            names.iter().any(|n| n == "pdf_ocr"),
+            crate::ocr::tesseract_available()
+        );
+    }
+
+    #[test]
+    fn pdf_tables_returns_tables_array() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_temp_pdf(dir.path(), "tables.pdf");
+        let resp = session(&[open(1, &path), call(2, "pdf_tables", json!({"doc_id": "doc_0"}))]);
+        let v = payload(&resp[1]);
+        assert!(v["tables"].is_array());
+    }
+
+    #[test]
+    fn pdf_to_markdown_returns_markdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_temp_pdf(dir.path(), "md.pdf");
+        let resp = session(&[open(1, &path), call(2, "pdf_to_markdown", json!({"doc_id": "doc_0"}))]);
+        let md = payload(&resp[1])["markdown"].as_str().unwrap().to_string();
+        assert!(md.contains("PDF Document"), "markdown was {md:?}");
+    }
+
+    #[test]
+    fn pdf_compliance_check_returns_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_temp_pdf(dir.path(), "compliance.pdf");
+        let resp = session(&[
+            open(1, &path),
+            call(2, "pdf_compliance_check", json!({"doc_id": "doc_0"})),
+        ]);
+        let v = payload(&resp[1]);
+        assert!(v.is_object(), "report was {v}");
+    }
+
+    #[test]
+    fn pdf_sign_status_reports_no_signatures() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_temp_pdf(dir.path(), "unsigned.pdf");
+        let resp = session(&[
+            open(1, &path),
+            call(2, "pdf_sign_status", json!({"doc_id": "doc_0"})),
+        ]);
+        let v = payload(&resp[1]);
+        assert_eq!(v["signature_count"], json!(0));
+        assert_eq!(v["signatures"], json!([]));
+    }
+
+    #[test]
+    fn pdf_redact_writes_output_and_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = write_temp_pdf(dir.path(), "in.pdf");
+        let output = dir.path().join("out.pdf").to_string_lossy().into_owned();
+        let resp = session(&[call(
+            1,
+            "pdf_redact",
+            json!({
+                "path": input,
+                "output_path": output,
+                "page_1_indexed": 1,
+                "rects": [[10.0, 10.0, 200.0, 40.0]],
+            }),
+        )]);
+        let v = payload(&resp[0]);
+        assert_eq!(v["rects_requested"], json!(1));
+        assert_eq!(v["rects_written"], json!(1));
+        let written = std::fs::read(&output).unwrap();
+        assert!(PdfDocument::load(&written).is_ok());
+    }
+
+    #[test]
+    fn pdf_redact_refuses_to_overwrite_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = write_temp_pdf(dir.path(), "same.pdf");
+        let resp = session(&[call(
+            1,
+            "pdf_redact",
+            json!({
+                "path": input,
+                "output_path": input,
+                "page_1_indexed": 1,
+                "rects": [[0, 0, 1, 1]],
+            }),
+        )]);
+        assert_eq!(resp[0]["result"]["isError"], json!(true));
+        assert!(resp[0]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("must differ"));
+    }
+
+    #[test]
+    fn pdf_redact_rejects_malformed_rect() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = write_temp_pdf(dir.path(), "bad.pdf");
+        let output = dir.path().join("bad_out.pdf").to_string_lossy().into_owned();
+        let resp = session(&[call(
+            1,
+            "pdf_redact",
+            json!({"path": input, "output_path": output, "page_1_indexed": 1, "rects": [[1, 2, 3]]}),
+        )]);
+        assert_eq!(resp[0]["result"]["isError"], json!(true));
+    }
+
+    #[test]
+    fn pdf_ocr_without_feature_is_json_rpc_error() {
+        if crate::ocr::tesseract_available() {
+            return;
+        }
+        let resp = session(&[call(
+            1,
+            "pdf_ocr",
+            json!({"doc_id": "doc_0", "page_1_indexed": 1}),
+        )]);
+        assert_eq!(resp[0]["error"]["code"], json!(-32000));
+        assert!(resp[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("ocr-tesseract"));
+    }
 }

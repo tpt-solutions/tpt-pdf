@@ -7,11 +7,14 @@ members = [
     "crates/tpt-pdf-generation",
     "crates/tpt-pdf-viewer",
     "crates/tpt-pdf-bindings/crates/tpt-pdf-capi",
+    "crates/tpt-pdf-cli",
+    "crates/tpt-pdf-wasm",
 ]
 
 [workspace.package]
 license = "MIT OR Apache-2.0"
 authors = ["TPT Solutions"]
 repository = "https://github.com/TPT-Solutions/tpt-pdf"
+rust-version = "1.92"
 
 [workspace.dependencies]

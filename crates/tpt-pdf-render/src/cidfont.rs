@@ -111,7 +111,7 @@ impl CffIndex {
             for k in 0..off_size as usize {
                 v = (v << 8) | data[offsets_start + pos * off_size as usize + k] as usize;
             }
-            Some(v.checked_sub(1)?)
+            v.checked_sub(1)
         };
         let mut items = Vec::with_capacity(count);
         let mut last_b: usize = 0;
@@ -176,11 +176,11 @@ impl CidFont {
     /// * A stream: pairs of big-endian u16, where the n-th pair is the GID
     ///   for CID `n`. Mapped into a `Vec<u16>` indexed by CID.
     pub fn with_cid_to_gid_stream(mut self, bytes: &[u8]) -> Option<Self> {
-        if bytes.len() % 2 != 0 {
+        if !bytes.len().is_multiple_of(2) {
             return None;
         }
         let mut map = Vec::with_capacity(bytes.len() / 2);
-        for pair in bytes.chunks_exact(2) {
+        for pair in bytes.as_chunks::<2>().0.iter() {
             map.push(u16::from_be_bytes([pair[0], pair[1]]));
         }
         self.cid_to_gid = Some(map);
@@ -291,10 +291,6 @@ fn find_charstrings_offset(top_dict: &[u8]) -> Option<usize> {
     None
 }
 
-fn cff_index_size(idx: &CffIndex) -> usize {
-    idx.total_len
-}
-
 /// Parse a CMap stream. We support the operator subset that real-world
 /// Identity-H/V CMaps and most bfchar/bfrange tables use. The full CMap
 /// spec is huge; anything we don't recognise gets `CMap::Identity`-with-
@@ -305,7 +301,7 @@ pub fn parse_cmap(bytes: &[u8]) -> CMap {
     // Predefined CMaps: the four we care about are byte-identical to a
     // small ASCII header. The Identity pair explicitly forbids bfchar /
     // bfrange, so this is the only place we can recognise them.
-    if let Some(s) = std::str::from_utf8(bytes).ok() {
+    if let Ok(s) = std::str::from_utf8(bytes) {
         if s.contains("/CIDInit") && s.contains("findresource begin") {
             if s.contains("/CMapName /Identity-H") {
                 return CMap::Identity { code_bytes: 2 };
@@ -406,7 +402,7 @@ pub fn parse_cmap(bytes: &[u8]) -> CMap {
 fn parse_cmap_operand(tok: &str) -> Option<Vec<u8>> {
     if let Some(hex) = tok.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
         let hex: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
-        if hex.len() % 2 != 0 {
+        if !hex.len().is_multiple_of(2) {
             return None;
         }
         let mut out = Vec::with_capacity(hex.len() / 2);

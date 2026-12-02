@@ -1,5 +1,3 @@
-use tpt_pdf_core::object::Dictionary;
-
 #[derive(Debug, Clone)]
 pub struct ContentStream {
     pub operators: Vec<PdfOperator>,
@@ -61,14 +59,14 @@ pub enum PdfOperator {
     EndInlineImage,
     DrawXObject(XObjectRef),
     BeginMarkedContent(Tag),
-    BeginMarkedContentWithProperties(Tag, Dictionary),
+    BeginMarkedContentWithProperties(Tag, PropertyList),
     EndMarkedContent,
 }
 
+/// Parses a content stream. Input is raw bytes: PDF content streams are not
+/// required to be UTF-8, and literal strings carry arbitrary glyph codes.
 pub fn parse_content_stream(data: &[u8]) -> crate::PdfResult<ContentStream> {
-    let text = std::str::from_utf8(data)
-        .map_err(|e| crate::PdfError::Parse(format!("Invalid UTF-8 in content stream: {}", e)))?;
-    let tokens = tokenize(text)?;
+    let tokens = Lexer::new(data).tokens();
     let operators = parse_tokens(tokens)?;
     Ok(ContentStream {
         operators,
@@ -84,285 +82,281 @@ pub fn parse_content_stream(data: &[u8]) -> crate::PdfResult<ContentStream> {
 #[derive(Debug, Clone)]
 pub enum Token {
     Number(f64),
+    /// Literal or hexadecimal string, decoded to raw bytes.
     String(Vec<u8>),
+    /// Name object, with `#xx` escapes resolved. Non-UTF-8 bytes are replaced.
     Name(String),
     Operator(String),
     Array(Vec<Token>),
+    /// Inline dictionary (`<< ... >>`). The body is kept as raw text and is
+    /// not parsed further.
+    Dict(String),
 }
 
-fn tokenize(text: &str) -> crate::PdfResult<Vec<Token>> {
-    let mut tokens = Vec::new();
-    let mut chars = text.chars().peekable();
-    while let Some(&ch) = chars.peek() {
-        match ch {
-            ' ' | '\t' | '\n' | '\r' | '\0' => {
-                chars.next();
-            }
-            '%' => {
-                chars.next();
-                while let Some(&c) = chars.peek() {
-                    if c == '\n' || c == '\r' {
-                        break;
-                    }
-                    chars.next();
-                }
-            }
-            '(' => {
-                let s = read_literal_string(&mut chars)?;
-                tokens.push(Token::String(s));
-            }
-            '<' => {
-                let mut probe = chars.clone();
-                probe.next();
-                if probe.peek() == Some(&'<') {
-                    chars.next();
-                    chars.next();
-                    let mut dict_text = String::new();
-                    let mut depth = 1;
-                    while let Some(&c) = chars.peek() {
-                        if c == '<' && depth == 1 {
-                            depth += 1;
-                            chars.next();
-                        } else if c == '>' && depth == 2 {
-                            chars.next();
-                            if chars.peek() == Some(&'>') {
-                                chars.next();
-                                break;
-                            }
-                        } else {
-                            dict_text.push(c);
-                            chars.next();
-                        }
-                    }
-                    tokens.push(Token::Name(format!("<<{}", dict_text)));
-                } else {
-                    chars.next();
-                    let mut hex = String::new();
-                    while let Some(&c) = chars.peek() {
-                        if c == '>' {
-                            chars.next();
+/// Maximum nesting of arrays. Deeper `[` are treated as operators so that
+/// hostile input cannot exhaust the stack.
+const MAX_ARRAY_DEPTH: usize = 128;
+
+fn is_pdf_whitespace(b: u8) -> bool {
+    matches!(b, 0x00 | b'\t' | b'\n' | 0x0C | b'\r' | b' ')
+}
+
+fn is_delimiter(b: u8) -> bool {
+    matches!(
+        b,
+        b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+    )
+}
+
+/// Byte-oriented lexer for content streams (PDF 32000-1:2008 7.2 and 7.3).
+struct Lexer<'a> {
+    data: &'a [u8],
+    pos: usize,
+    array_depth: usize,
+}
+
+impl<'a> Lexer<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Lexer {
+            data,
+            pos: 0,
+            array_depth: 0,
+        }
+    }
+
+    fn tokens(mut self) -> Vec<Token> {
+        let mut out = Vec::new();
+        while let Some(tok) = self.next_token() {
+            out.push(tok);
+        }
+        out
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.data.get(self.pos).copied()
+    }
+
+    fn peek_at(&self, offset: usize) -> Option<u8> {
+        self.data.get(self.pos + offset).copied()
+    }
+
+    fn next_byte(&mut self) -> Option<u8> {
+        let b = self.peek()?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    /// Returns the next token, or `None` at end of input.
+    fn next_token(&mut self) -> Option<Token> {
+        loop {
+            let b = self.peek()?;
+            match b {
+                _ if is_pdf_whitespace(b) => self.pos += 1,
+                b'%' => {
+                    while let Some(c) = self.next_byte() {
+                        if c == b'\n' || c == b'\r' {
                             break;
                         }
-                        if !c.is_whitespace() {
-                            hex.push(c);
-                        }
-                        chars.next();
                     }
-                    let decoded = decode_hex(&hex)?;
-                    tokens.push(Token::String(decoded));
+                }
+                b'(' => return Some(Token::String(self.read_literal_string())),
+                b'<' if self.peek_at(1) == Some(b'<') => {
+                    self.pos += 2;
+                    return Some(Token::Dict(self.read_dict_body()));
+                }
+                b'<' => {
+                    self.pos += 1;
+                    return Some(Token::String(self.read_hex_string()));
+                }
+                b'[' => {
+                    self.pos += 1;
+                    if self.array_depth >= MAX_ARRAY_DEPTH {
+                        return Some(Token::Operator("[".to_string()));
+                    }
+                    self.array_depth += 1;
+                    let items = self.read_array();
+                    self.array_depth -= 1;
+                    return Some(Token::Array(items));
+                }
+                b'/' => {
+                    self.pos += 1;
+                    return Some(Token::Name(self.read_name()));
+                }
+                _ if is_delimiter(b) => {
+                    self.pos += 1;
+                    return Some(Token::Operator((b as char).to_string()));
+                }
+                _ => return Some(self.read_regular()),
+            }
+        }
+    }
+
+    /// Reads a number or an operator keyword. Called only when the next byte
+    /// is a regular character, so it always consumes input.
+    fn read_regular(&mut self) -> Token {
+        let start = self.pos;
+        while let Some(b) = self.peek() {
+            if is_pdf_whitespace(b) || is_delimiter(b) {
+                break;
+            }
+            self.pos += 1;
+        }
+        let text = String::from_utf8_lossy(&self.data[start..self.pos]);
+        // Rust also parses "inf" and "NaN"; restrict numbers to PDF syntax.
+        let numeric = text
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.'));
+        match text.parse::<f64>() {
+            Ok(n) if numeric => Token::Number(n),
+            _ => Token::Operator(text.into_owned()),
+        }
+    }
+
+    fn read_name(&mut self) -> String {
+        let mut bytes = Vec::new();
+        while let Some(b) = self.peek() {
+            if is_pdf_whitespace(b) || is_delimiter(b) {
+                break;
+            }
+            self.pos += 1;
+            if b == b'#' {
+                let hi = self.peek().filter(|c| c.is_ascii_hexdigit());
+                let lo = self.peek_at(1).filter(|c| c.is_ascii_hexdigit());
+                if let (Some(hi), Some(lo)) = (hi, lo) {
+                    bytes.push((hex_value(hi) << 4) | hex_value(lo));
+                    self.pos += 2;
+                    continue;
                 }
             }
-            '[' => {
-                chars.next();
-                let arr = read_array(&mut chars)?;
-                tokens.push(Token::Array(arr));
+            bytes.push(b);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn read_array(&mut self) -> Vec<Token> {
+        let mut items = Vec::new();
+        while let Some(tok) = self.next_token() {
+            if matches!(&tok, Token::Operator(op) if op == "]") {
+                break;
             }
-            ']' => {
-                chars.next();
-                tokens.push(Token::Operator("]".to_string()));
-            }
-            '/' => {
-                chars.next();
-                let mut name = String::new();
-                while let Some(&c) = chars.peek() {
-                    if c.is_whitespace() || is_delimiter(c) {
+            items.push(tok);
+        }
+        items
+    }
+
+    /// Reads a literal string; the opening `(` is still pending. Handles
+    /// balanced parentheses, the escapes of PDF 32000-1 7.3.4.2 (`\n \r \t
+    /// \b \f \( \) \\`, one to three digit octal `\ddd`, and line
+    /// continuation), and drops the backslash before any other character.
+    fn read_literal_string(&mut self) -> Vec<u8> {
+        self.pos += 1;
+        let mut out = Vec::new();
+        let mut depth = 1usize;
+        while let Some(b) = self.next_byte() {
+            match b {
+                b'(' => {
+                    depth += 1;
+                    out.push(b);
+                }
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
                         break;
                     }
-                    name.push(c);
-                    chars.next();
+                    out.push(b);
                 }
-                tokens.push(Token::Name(name));
-            }
-            c if is_delimiter(c) => {
-                chars.next();
-                tokens.push(Token::Operator(c.to_string()));
-            }
-            _ => {
-                let token = read_token(&mut chars)?;
-                tokens.push(token);
+                b'\\' => {
+                    let Some(e) = self.next_byte() else { break };
+                    match e {
+                        b'n' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
+                        b'b' => out.push(0x08),
+                        b'f' => out.push(0x0C),
+                        b'0'..=b'7' => {
+                            let mut value = u32::from(e - b'0');
+                            for _ in 0..2 {
+                                match self.peek() {
+                                    Some(d @ b'0'..=b'7') => {
+                                        value = value * 8 + u32::from(d - b'0');
+                                        self.pos += 1;
+                                    }
+                                    _ => break,
+                                }
+                            }
+                            // Values above 255 overflow; only the low byte is kept.
+                            out.push((value & 0xFF) as u8);
+                        }
+                        b'\r' => {
+                            // Line continuation; CR, CRLF and LF are all skipped.
+                            if self.peek() == Some(b'\n') {
+                                self.pos += 1;
+                            }
+                        }
+                        b'\n' => {}
+                        other => out.push(other),
+                    }
+                }
+                _ => out.push(b),
             }
         }
+        out
     }
-    Ok(tokens)
-}
 
-fn read_token(chars: &mut std::iter::Peekable<std::str::Chars>) -> crate::PdfResult<Token> {
-    let mut num_str = String::new();
-    while let Some(&c) = chars.peek() {
-        if c.is_whitespace() || is_delimiter(c) {
-            break;
+    /// Reads a hexadecimal string; the opening `<` has been consumed.
+    /// Whitespace is ignored and an odd final digit is padded with 0.
+    fn read_hex_string(&mut self) -> Vec<u8> {
+        let mut digits = Vec::new();
+        while let Some(b) = self.next_byte() {
+            if b == b'>' {
+                break;
+            }
+            if !is_pdf_whitespace(b) {
+                digits.push(b);
+            }
         }
-        num_str.push(c);
-        chars.next();
+        digits
+            .chunks(2)
+            .map(|pair| {
+                let hi = hex_value(pair[0]);
+                let lo = pair.get(1).map_or(0, |&c| hex_value(c));
+                (hi << 4) | lo
+            })
+            .collect()
     }
-    if let Ok(n) = num_str.parse::<i64>() {
-        Ok(Token::Number(n as f64))
-    } else if let Ok(n) = num_str.parse::<f64>() {
-        Ok(Token::Number(n))
-    } else {
-        Ok(Token::Operator(num_str))
-    }
-}
 
-fn read_array(chars: &mut std::iter::Peekable<std::str::Chars>) -> crate::PdfResult<Vec<Token>> {
-    let mut arr = Vec::new();
-    let mut depth = 1;
-    while depth > 0 {
-        match chars.peek().copied() {
-            Some(']') => {
-                chars.next();
+    /// Reads the body of an inline dictionary; the opening `<<` has been
+    /// consumed. Nested `<<`/`>>` pairs are balanced.
+    fn read_dict_body(&mut self) -> String {
+        let start = self.pos;
+        let mut depth = 1usize;
+        while let Some(b) = self.peek() {
+            if b == b'<' && self.peek_at(1) == Some(b'<') {
+                depth += 1;
+                self.pos += 2;
+            } else if b == b'>' && self.peek_at(1) == Some(b'>') {
                 depth -= 1;
                 if depth == 0 {
-                    break;
+                    let body = String::from_utf8_lossy(&self.data[start..self.pos]).into_owned();
+                    self.pos += 2;
+                    return body;
                 }
+                self.pos += 2;
+            } else {
+                self.pos += 1;
             }
-            Some('[') => {
-                chars.next();
-                let inner = read_array(chars)?;
-                arr.push(Token::Array(inner));
-            }
-            Some(c) if c.is_whitespace() => {
-                chars.next();
-            }
-            Some('(') => {
-                let s = read_literal_string(chars)?;
-                arr.push(Token::String(s));
-            }
-            Some('<') => {
-                let next = chars.clone();
-                let mut probe = next;
-                probe.next();
-                if probe.peek() == Some(&'<') {
-                    let mut dict_text = String::new();
-                    let mut d = 1;
-                    chars.next();
-                    chars.next();
-                    while let Some(&c) = chars.peek() {
-                        if c == '<' && d == 1 {
-                            d += 1;
-                            chars.next();
-                        } else if c == '>' && d == 2 {
-                            chars.next();
-                            if chars.peek() == Some(&'>') {
-                                chars.next();
-                                break;
-                            }
-                        } else {
-                            dict_text.push(c);
-                            chars.next();
-                        }
-                    }
-                    arr.push(Token::Name(format!("<<{}", dict_text)));
-                } else {
-                    chars.next();
-                    let mut hex = String::new();
-                    while let Some(&c) = chars.peek() {
-                        if c == '>' {
-                            chars.next();
-                            break;
-                        }
-                        if !c.is_whitespace() {
-                            hex.push(c);
-                        }
-                        chars.next();
-                    }
-                    let decoded = decode_hex(&hex)?;
-                    arr.push(Token::String(decoded));
-                }
-            }
-            Some('/') => {
-                chars.next();
-                let mut name = String::new();
-                while let Some(&c) = chars.peek() {
-                    if c.is_whitespace() || is_delimiter(c) {
-                        break;
-                    }
-                    name.push(c);
-                    chars.next();
-                }
-                arr.push(Token::Name(name));
-            }
-            Some(c) if is_delimiter(c) => {
-                chars.next();
-                arr.push(Token::Operator(c.to_string()));
-            }
-            Some(_) => {
-                let token = read_token(chars)?;
-                arr.push(token);
-            }
-            None => break,
         }
+        String::from_utf8_lossy(&self.data[start..]).into_owned()
     }
-    Ok(arr)
 }
 
-fn read_literal_string(
-    chars: &mut std::iter::Peekable<std::str::Chars>,
-) -> crate::PdfResult<Vec<u8>> {
-    chars.next();
-    let mut s = Vec::new();
-    let mut depth = 1;
-    while depth > 0 {
-        match chars.next() {
-            Some('(') => {
-                s.push(b'(');
-                depth += 1;
-            }
-            Some(')') => {
-                depth -= 1;
-                if depth > 0 {
-                    s.push(b')');
-                }
-            }
-            Some('\\') => match chars.next() {
-                Some('n') => s.push(b'\n'),
-                Some('r') => s.push(b'\r'),
-                Some('t') => s.push(b'\t'),
-                Some('b') => s.push(0x08),
-                Some('f') => s.push(0x0C),
-                Some('\\') => s.push(b'\\'),
-                Some('(') => s.push(b'('),
-                Some(')') => s.push(b')'),
-                Some('\n') => {}
-                Some('\r') => {}
-                Some(c) => s.push(c as u8),
-                None => break,
-            },
-            Some(c) => s.push(c as u8),
-            None => break,
-        }
-    }
-    Ok(s)
-}
-
-fn decode_hex(hex: &str) -> crate::PdfResult<Vec<u8>> {
-    let hex = hex.trim();
-    if hex.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut result = Vec::new();
-    let mut i = 0;
-    let chars: Vec<char> = hex.chars().collect();
-    while i < chars.len() {
-        let hi = hex_digit_value(chars.get(i).copied().unwrap_or('0'));
-        let lo = hex_digit_value(chars.get(i + 1).copied().unwrap_or('0'));
-        result.push((hi << 4) | lo);
-        i += 2;
-    }
-    Ok(result)
-}
-
-fn hex_digit_value(c: char) -> u8 {
+fn hex_value(c: u8) -> u8 {
     match c {
-        '0'..='9' => (c as u8) - b'0',
-        'A'..='F' => (c as u8) - b'A' + 10,
-        'a'..='f' => (c as u8) - b'a' + 10,
+        b'0'..=b'9' => c - b'0',
+        b'A'..=b'F' => c - b'A' + 10,
+        b'a'..=b'f' => c - b'a' + 10,
         _ => 0,
     }
-}
-
-fn is_delimiter(c: char) -> bool {
-    matches!(c, '(' | ')' | '<' | '>' | '[' | ']' | '{' | '}' | '/' | '%')
 }
 
 fn parse_tj_array(arr: &[Token]) -> Vec<TextElement> {
@@ -711,12 +705,16 @@ fn parse_tokens(tokens: Vec<Token>) -> crate::PdfResult<Vec<PdfOperator>> {
                         }
                     }
                     "BDC" => {
-                        if let (Some(Token::Name(_props)), Some(Token::Name(tag))) =
-                            (stack.pop(), stack.pop())
-                        {
+                        // Operands are `tag properties`; the properties operand is on top.
+                        let props = match stack.pop() {
+                            Some(Token::Name(n)) => Some(PropertyList::Name(n)),
+                            Some(Token::Dict(d)) => Some(PropertyList::Inline(d)),
+                            _ => None,
+                        };
+                        if let (Some(props), Some(Token::Name(tag))) = (props, stack.pop()) {
                             ops.push(PdfOperator::BeginMarkedContentWithProperties(
                                 Tag(tag),
-                                Dictionary::default(),
+                                props,
                             ));
                         }
                     }
@@ -773,6 +771,14 @@ pub struct Color {
 pub struct ShadingRef(pub String);
 #[derive(Debug, Clone)]
 pub struct Tag(pub String);
+/// Operand of `BDC`: either a property-list name, resolved by the caller
+/// through the page's `/Properties` resources, or an inline dictionary body
+/// (raw text, not parsed).
+#[derive(Debug, Clone)]
+pub enum PropertyList {
+    Name(String),
+    Inline(String),
+}
 
 impl FillRule {
     pub fn non_zero() -> Self {

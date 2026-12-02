@@ -286,7 +286,8 @@ impl FontRenderer {
     ) -> crate::PdfResult<Option<GlyphBitmap>> {
         // Phase 5: if a CFF charstring is attached, use the CFF interpreter.
         if let Some(cs) = self.font.cff_charstring() {
-            if let Some(outline) = crate::cff::interpret_cff_charstring(cs, glyph_to_device) {
+            // Interpret in font units; `render_outline` applies `glyph_to_device`.
+            if let Some(outline) = crate::cff::interpret_cff_charstring(cs, &Matrix::IDENTITY) {
                 return self.render_outline(outline, glyph_to_device);
             }
         }
@@ -303,23 +304,37 @@ impl FontRenderer {
     }
 
     /// Convert an `Outline` produced by the CFF interpreter into a glyph
-    /// bitmap. Mirrors the rendering path used for TrueType outlines
+    /// bitmap. `outline` is in font units and `glyph_to_device` maps those to
+    /// device pixels. Mirrors the rendering path used for TrueType outlines
     /// (`tiny_skia::Path` + `fill_path`), so the rasteriser and compositor
     /// downstream don't need a separate code path for CFF glyphs.
     fn render_outline(
         &self,
         outline: crate::cff::Outline,
-        _glyph_to_device: &Matrix,
+        glyph_to_device: &Matrix,
     ) -> crate::PdfResult<Option<GlyphBitmap>> {
         if outline.segments.is_empty() {
             return Ok(None);
         }
+        let p = |x: f32, y: f32| {
+            let (dx, dy) = glyph_to_device.apply(x as f64, y as f64);
+            (dx as f32, dy as f32)
+        };
         let mut pb = tiny_skia::PathBuilder::new();
         for seg in outline.segments {
             match seg {
-                crate::cff::OutlineSegment::MoveTo(x, y) => pb.move_to(x, y),
-                crate::cff::OutlineSegment::LineTo(x, y) => pb.line_to(x, y),
+                crate::cff::OutlineSegment::MoveTo(x, y) => {
+                    let (x, y) = p(x, y);
+                    pb.move_to(x, y)
+                }
+                crate::cff::OutlineSegment::LineTo(x, y) => {
+                    let (x, y) = p(x, y);
+                    pb.line_to(x, y)
+                }
                 crate::cff::OutlineSegment::CubicTo(x1, y1, x2, y2, x3, y3) => {
+                    let (x1, y1) = p(x1, y1);
+                    let (x2, y2) = p(x2, y2);
+                    let (x3, y3) = p(x3, y3);
                     pb.cubic_to(x1, y1, x2, y2, x3, y3)
                 }
                 crate::cff::OutlineSegment::Close => pb.close(),

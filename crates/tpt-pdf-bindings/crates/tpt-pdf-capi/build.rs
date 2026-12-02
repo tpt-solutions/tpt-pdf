@@ -11,6 +11,14 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=include/tpt_pdf.h");
 
+    println!("cargo:rerun-if-env-changed=TPT_PDF_SKIP_CBINDGEN");
+
+    // Header regeneration is opt-in via skip: the committed include/tpt_pdf.h is
+    // used as-is when cbindgen is unavailable or explicitly skipped.
+    if std::env::var_os("TPT_PDF_SKIP_CBINDGEN").is_some() {
+        return;
+    }
+
     let cbindgen = std::process::Command::new("cbindgen")
         .arg("--config")
         .arg(&config_path)
@@ -23,20 +31,17 @@ fn main() {
     match cbindgen {
         Ok(out) if out.status.success() => {}
         Ok(out) => {
-            eprintln!(
-                "cbindgen failed (exit {:?}):\n--- stdout ---\n{}\n--- stderr ---\n{}",
+            println!(
+                "cargo:warning=cbindgen failed (exit {:?}); using committed header. stderr: {}",
                 out.status.code(),
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr),
+                String::from_utf8_lossy(&out.stderr).trim(),
             );
-            std::process::exit(1);
         }
         Err(e) => {
-            eprintln!(
-                "cbindgen not found ({e}). Install with `cargo install cbindgen --locked` \
-                 (or set TPT_PDF_SKIP_CBINDGEN=1 to skip header generation in this build)."
+            println!(
+                "cargo:warning=cbindgen not found ({e}); using committed include/tpt_pdf.h. \
+                 Install with `cargo install cbindgen --locked` to regenerate it."
             );
-            std::process::exit(1);
         }
     }
 }

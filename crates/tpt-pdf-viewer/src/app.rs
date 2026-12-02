@@ -1,10 +1,10 @@
 //! Phase 10.1 — Minimum viable viewing experience.
 //!
 //! The MVP exposes a framework-agnostic [`PdfViewer`] controller that
-//! drives the lower-level render pipeline. The `bin/tpt-pdf-viewer`
-//! binary wires a `winit` event loop to it; embedded callers (tests,
-//! scripting harnesses) can drive `PdfViewer` directly and consume the
-//! produced bitmaps without needing a window.
+//! drives the lower-level render pipeline. Nothing in this crate opens a
+//! window: the `tpt-pdf-viewer` binary renders page 1 to a PNG, and an
+//! embedder (a GUI host, a scripting harness, a test) drives `PdfViewer`
+//! directly and consumes the produced bitmaps.
 //!
 //! Public surface:
 //! - [`PdfViewer`] — load a document, navigate pages, control zoom / pan
@@ -28,7 +28,7 @@ use tpt_pdf_render::target::Bitmap;
 
 use crate::editing::{EditingOverlay, FormFiller, PresentationMode, TextSelection};
 use crate::measurement::{MeasurementController, MeasurementKind};
-use crate::ocr::{self, NullOcrEngine, OcrEngine, OcrError, OcrPageResult};
+use crate::ocr::{self, OcrEngine, OcrError, OcrPageResult};
 use crate::render_pipeline::{JobPriority, RenderConfig, RenderPool, RenderedPage};
 
 /// Display mode for the viewer.
@@ -104,10 +104,9 @@ impl ViewerErrorKind {
 
 /// Adapter that owns the display surface and consumes RGBA8 bitmaps.
 ///
-/// The MVP does not own a real GPU surface; it caches the most recent
+/// The viewer does not own a GPU surface; it caches the most recent
 /// bitmap so embedders can hand it to whatever windowing system is in
-/// use. (Tests assert on the bitmap bytes directly; the
-/// `bin/tpt-pdf-viewer` binary uploads the bitmap to a winit window.)
+/// use. Tests assert on the bitmap bytes directly.
 pub struct GpuRenderer {
     width: u32,
     height: u32,
@@ -175,7 +174,7 @@ impl GpuRenderer {
             return;
         }
         if let Some(bmp) = self.last_bitmap.as_mut() {
-            bmp.data.chunks_exact_mut(4).for_each(|px| {
+            bmp.data.as_chunks_mut::<4>().0.iter_mut().for_each(|px| {
                 px[0] = 255 - px[0];
                 px[1] = 255 - px[1];
                 px[2] = 255 - px[2];
@@ -231,14 +230,13 @@ impl PdfViewer {
             overlay: EditingOverlay::new(),
             presentation,
             measurement: MeasurementController::new(),
-            ocr_engine: Arc::new(NullOcrEngine),
+            ocr_engine: ocr::default_ocr_engine(),
         })
     }
 
-    /// Replace the OCR engine. Pass any `Arc<dyn OcrEngine>` — the
-    /// default is `NullOcrEngine` which returns empty results. Pair
-    /// with `TesseractOcrEngine` (behind the `ocr-tesseract` feature)
-    /// or your own implementation.
+    /// Replace the OCR engine. Pass any `Arc<dyn OcrEngine>`. The default
+    /// is [`ocr::default_ocr_engine`]: `TesseractOcrEngine` when the
+    /// `ocr-tesseract` feature is on, otherwise `NullOcrEngine` (empty results).
     pub fn set_ocr_engine(&mut self, engine: Arc<dyn OcrEngine>) {
         self.ocr_engine = engine;
     }
@@ -474,23 +472,26 @@ impl PdfViewer {
         Ok(bitmap)
     }
 
-    /// Run the event loop.
+    /// Embedder hook for a host event loop. Returns `Ok(())` immediately.
     ///
-    /// The MVP deliberately does not own a winit Window — that
-    /// requires a working wgpu adapter on the host, which is brittle in
-    /// CI. Instead the binary reads the doc from argv, calls
-    /// `render_current_sync`, and writes the result to a PNG. The full
-    /// winit/wgpu event loop is layered in once the MVP tests pass on
-    /// every supported platform.
+    /// The viewer is headless: it has no winit window, no wgpu surface and
+    /// no event loop. An embedder that owns a window drives the viewer with
+    /// [`PdfViewer::render_current`] / [`PdfViewer::render_current_sync`] and
+    /// the navigation and editing APIs, and this method does nothing. The
+    /// `tpt-pdf-viewer` binary renders page 1 to a PNG and then calls it.
     pub fn run(&mut self) -> PdfResult<()> {
         Ok(())
     }
 
-    /// Shut the render pool down. Called by `Drop`; exposed so embedders
-    /// can force it.
+    /// Stop the background render workers and release cached pages.
+    ///
+    /// Joins every render worker thread, so it can block until in-flight
+    /// page renders finish. Also drops the last presented bitmap. Safe to
+    /// call more than once; `Drop` calls it. After shutdown, render calls
+    /// do not complete because no workers remain.
     pub fn shutdown(&mut self) {
-        // RenderPool shuts down when its Drop fires; we currently have
-        // no explicit cancel API exposed, so this is a no-op stub.
+        self.pool.shutdown();
+        self.renderer.last_bitmap = None;
     }
 
     // ============================================================
@@ -506,15 +507,22 @@ impl PdfViewer {
     }
 
     /// Apply a [`FormFiller`] against the loaded document's widgets.
-    /// The values are kept in memory; write-back into the PDF on disk
-    /// is a later phase. Returns the number of widgets that had a value
-    /// in the filler.
+    /// The values are kept in the in-memory overlay only; use
+    /// [`PdfViewer::form_filled_document`] to write them into a PDF.
+    /// Returns the number of widgets that had a value in the filler.
     pub fn apply_form_filler(&mut self, filler: &FormFiller) -> usize {
         let values = filler.clone().into_values();
         for (name, value) in &values {
             self.overlay.set_form_value(name.clone(), value.clone());
         }
         crate::editing::fill_form(&self.document, filler)
+    }
+
+    /// Return a copy of the loaded document with `filler`'s values written
+    /// into its AcroForm field `/V` entries. The viewer's document is not
+    /// changed. Save the result with [`PdfDocument::save`].
+    pub fn form_filled_document(&self, filler: &FormFiller) -> PdfResult<PdfDocument> {
+        crate::editing::write_form_fields_to_pdf(&self.document, filler)
     }
 
     /// Build a per-page text selection (Phase 10.3 — copy-to-clipboard
@@ -667,9 +675,8 @@ fn effective_dpi(zoom: f32, target: RenderTargetSize) -> f32 {
 
 fn page_media_size(page: &Page) -> (f64, f64) {
     use tpt_pdf_core::object::Rect;
-    match page.media_box() {
-        Rect { x1, y1, x2, y2 } => ((x2 - x1).abs(), (y2 - y1).abs()),
-    }
+    let Rect { x1, y1, x2, y2 } = page.media_box();
+    ((x2 - x1).abs(), (y2 - y1).abs())
 }
 
 fn empty_bitmap() -> Bitmap {

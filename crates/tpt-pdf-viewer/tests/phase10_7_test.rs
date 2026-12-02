@@ -49,7 +49,7 @@ fn build_pdf_with_text(text: &str) -> Vec<u8> {
 fn eyedropper_samples_known_pixel() {
     // 4x4 buffer, all red (0xFF, 0, 0, 0xFF).
     let mut buf = vec![0u8; 4 * 4 * 4];
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0.iter_mut() {
         px[0] = 255;
         px[3] = 255;
     }
@@ -128,7 +128,7 @@ fn undo_redo_overlay_state() {
 fn autosave_keeps_latest_entry() {
     let mut a = Autosave::new(5);
     for i in 0..10 {
-        a.touch(i, &format!("label{i}"), vec![i as u8]);
+        a.touch(i, format!("label{i}"), vec![i as u8]);
     }
     assert_eq!(a.latest().unwrap().label, "label9");
     assert_eq!(a.iter().count(), 5);

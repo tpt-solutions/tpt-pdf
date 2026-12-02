@@ -17,7 +17,10 @@
 //! unenforceable once a viewer has decrypted and rendered the page,
 //! so building UI around them would be security theater.
 
-use lopdf::{Dictionary, Object};
+use lopdf::Object;
+
+#[cfg(test)]
+use lopdf::Dictionary;
 
 use tpt_pdf_core::error::{PdfError, PdfResult};
 use tpt_pdf_core::{encrypt_document, PdfDocument};
@@ -120,11 +123,6 @@ fn derive_owner_password(user: &str) -> String {
         h = h.wrapping_mul(0x100000001b3);
     }
     format!("OWN{:016x}", h)
-}
-
-#[allow(dead_code)]
-fn _ensure_dictionary_used() -> Dictionary {
-    Dictionary::new()
 }
 
 #[cfg(test)]

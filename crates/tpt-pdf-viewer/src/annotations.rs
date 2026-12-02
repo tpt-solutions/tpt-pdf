@@ -155,11 +155,11 @@ fn parse_annotation(
         .and_then(|a| rect_from_array(&a))
         .unwrap_or([0.0, 0.0, 0.0, 0.0]);
     let contents = dict.get(b"Contents").ok().and_then(|o| match o {
-        lopdf::Object::String(bytes, _) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        lopdf::Object::String(bytes, _) => Some(String::from_utf8_lossy(bytes).into_owned()),
         _ => None,
     });
     let author = dict.get(b"T").ok().and_then(|o| match o {
-        lopdf::Object::String(bytes, _) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        lopdf::Object::String(bytes, _) => Some(String::from_utf8_lossy(bytes).into_owned()),
         _ => None,
     });
     let color_rgb = dict
@@ -273,7 +273,7 @@ fn parse_annotation(
             let field_kind = parse_widget_kind(&dict);
             let value = dict.get(b"V").ok().and_then(|o| match o {
                 lopdf::Object::String(bytes, _) => {
-                    Some(String::from_utf8_lossy(&bytes).into_owned())
+                    Some(String::from_utf8_lossy(bytes).into_owned())
                 }
                 lopdf::Object::Name(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
                 _ => None,

@@ -52,7 +52,7 @@ func lookupSymbol(name string) (unsafe.Pointer, error) {
 	p, ok := procCache[name]
 	procCacheMu.RUnlock()
 	if ok && p != 0 {
-		return unsafe.Pointer(p), nil
+		return wordPtr(p), nil
 	}
 	proc, e := syscall.GetProcAddress(handle, name)
 	if e != nil || proc == 0 {
@@ -61,11 +61,15 @@ func lookupSymbol(name string) (unsafe.Pointer, error) {
 	procCacheMu.Lock()
 	procCache[name] = proc
 	procCacheMu.Unlock()
-	return unsafe.Pointer(proc), nil
+	return wordPtr(proc), nil
 }
 
 func findLibraryPath() (string, error) {
 	if override := os.Getenv("TPT_PDF_CAPI_PATH"); override != "" {
+		// Accept either the library file itself or a directory that holds it.
+		if fi, err := os.Stat(override); err == nil && fi.IsDir() {
+			return filepath.Join(override, libName()), nil
+		}
 		return override, nil
 	}
 	name := libName()

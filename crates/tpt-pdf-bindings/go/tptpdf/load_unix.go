@@ -69,6 +69,10 @@ func libName() string {
 
 func findLibraryPath() (string, error) {
 	if override := os.Getenv("TPT_PDF_CAPI_PATH"); override != "" {
+		// Accept either the library file itself or a directory that holds it.
+		if fi, err := os.Stat(override); err == nil && fi.IsDir() {
+			return filepath.Join(override, libName()), nil
+		}
 		return override, nil
 	}
 	name := libName()
