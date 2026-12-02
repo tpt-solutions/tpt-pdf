@@ -5,7 +5,7 @@
 
 use tpt_pdf_core::PdfDocument;
 use tpt_pdf_viewer::{
-    apply_action, fixtures, write_sign_request, sign_request_sidecar_path, CommentFilter,
+    apply_action, fixtures, sign_request_sidecar_path, write_sign_request, CommentFilter,
     KeyAction, LinkTarget, OverlayAnnotation, PdfViewer, SearchHit, SearchSession, STAMP_LIBRARY,
 };
 
@@ -29,29 +29,29 @@ fn hit(page: usize, offset: usize) -> SearchHit {
 fn search_session_steps_forward_and_wraps() {
     let mut s = SearchSession::new(vec![hit(1, 0), hit(2, 5), hit(3, 9)]);
     assert_eq!(s.current_index(), None);
-    assert_eq!(s.next().map(|h| h.page_1_indexed), Some(1));
-    assert_eq!(s.next().map(|h| h.page_1_indexed), Some(2));
-    assert_eq!(s.next().map(|h| h.page_1_indexed), Some(3));
+    assert_eq!(s.next_hit().map(|h| h.page_1_indexed), Some(1));
+    assert_eq!(s.next_hit().map(|h| h.page_1_indexed), Some(2));
+    assert_eq!(s.next_hit().map(|h| h.page_1_indexed), Some(3));
     // Wraps from the last hit back to the first.
-    assert_eq!(s.next().map(|h| h.page_1_indexed), Some(1));
+    assert_eq!(s.next_hit().map(|h| h.page_1_indexed), Some(1));
 }
 
 #[test]
 fn search_session_steps_backward_and_wraps() {
     let mut s = SearchSession::new(vec![hit(1, 0), hit(2, 5), hit(3, 9)]);
     // The first backward step from "no current hit" lands on the last hit.
-    assert_eq!(s.prev().map(|h| h.page_1_indexed), Some(3));
-    assert_eq!(s.prev().map(|h| h.page_1_indexed), Some(2));
-    assert_eq!(s.prev().map(|h| h.page_1_indexed), Some(1));
-    assert_eq!(s.prev().map(|h| h.page_1_indexed), Some(3));
+    assert_eq!(s.prev_hit().map(|h| h.page_1_indexed), Some(3));
+    assert_eq!(s.prev_hit().map(|h| h.page_1_indexed), Some(2));
+    assert_eq!(s.prev_hit().map(|h| h.page_1_indexed), Some(1));
+    assert_eq!(s.prev_hit().map(|h| h.page_1_indexed), Some(3));
 }
 
 #[test]
 fn search_session_empty_returns_none() {
     let mut s = SearchSession::new(Vec::new());
     assert!(s.is_empty());
-    assert!(s.next().is_none());
-    assert!(s.prev().is_none());
+    assert!(s.next_hit().is_none());
+    assert!(s.prev_hit().is_none());
     assert!(s.current().is_none());
 }
 
@@ -68,16 +68,25 @@ fn search_session_filters_hits_by_page() {
 fn comment_panel_filters_by_author_page_and_resolution() {
     let mut v = viewer_with_pages(3);
     let o = v.overlay_mut();
-    let a = o.add_comment(1, Some([10.0, 10.0, 50.0, 30.0]), "check this", "alice", 100);
+    let a = o.add_comment(
+        1,
+        Some([10.0, 10.0, 50.0, 30.0]),
+        "check this",
+        "alice",
+        100,
+    );
     let b = o.add_comment(2, None, "page note", "bob", 200);
     let c = o.add_comment(1, None, "follow up", "alice", 300);
     assert!(o.set_comment_resolved(a, true));
-    assert_eq!(o.add_comment_reply(c, "done", "bob", 400).is_some(), true);
+    assert!(o.add_comment_reply(c, "done", "bob", 400).is_some());
 
     let all = o.comment_panel(&CommentFilter::default());
     assert_eq!(all.len(), 3);
     // Oldest first.
-    assert_eq!(all.iter().map(|r| r.index).collect::<Vec<_>>(), vec![a, b, c]);
+    assert_eq!(
+        all.iter().map(|r| r.index).collect::<Vec<_>>(),
+        vec![a, b, c]
+    );
     assert_eq!(all[2].reply_count, 1);
 
     let alice = o.comment_panel(&CommentFilter {
@@ -180,7 +189,10 @@ fn new_edit_discards_redo_steps() {
 #[test]
 fn undo_and_redo_keymap_actions_drive_the_stack() {
     let mut v = viewer_with_pages(1);
-    assert!(!apply_action(&mut v, KeyAction::Undo), "nothing to undo yet");
+    assert!(
+        !apply_action(&mut v, KeyAction::Undo),
+        "nothing to undo yet"
+    );
     v.edit_overlay("note", |o| {
         o.add_comment(1, None, "a", "x", 1);
     });
@@ -248,12 +260,42 @@ fn write_sign_request_creates_sidecar_next_to_pdf() {
     std::fs::write(&pdf, fixtures::simple()).unwrap();
 
     let expected = sign_request_sidecar_path(&pdf);
-    assert!(expected.to_string_lossy().ends_with("contract.pdf.sign-request.json"));
+    assert!(expected
+        .to_string_lossy()
+        .ends_with("contract.pdf.sign-request.json"));
 
-    let written = write_sign_request(&pdf, 1, [72.0, 72.0, 240.0, 120.0], "signer@example.com", None)
-        .expect("write sign request");
+    let written = write_sign_request(
+        &pdf,
+        1,
+        [72.0, 72.0, 240.0, 120.0],
+        "signer@example.com",
+        None,
+    )
+    .expect("write sign request");
     assert_eq!(written, expected);
     let json = std::fs::read_to_string(&written).expect("read sidecar");
     assert!(json.contains("\"document_sha256\""));
     assert!(json.contains("signer@example.com"));
+}
+
+// ------------------------------------------------------------- prefetch
+
+#[test]
+fn prefetch_neighbours_renders_pages_around_the_current_page() {
+    let mut v = viewer_with_pages(5);
+    v.navigate_to(2).unwrap(); // current page is 3 (1-indexed)
+    let queued = v.prefetch_neighbours(2);
+    assert_eq!(queued, 2, "two neighbours requested");
+
+    // Background workers fill the cache; wait for both neighbours.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !(v.is_page_cached(2) && v.is_page_cached(4)) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "prefetch did not complete"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Prefetching again skips pages that are already cached.
+    assert_eq!(v.prefetch_neighbours(2), 0);
 }

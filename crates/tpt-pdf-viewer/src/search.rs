@@ -162,7 +162,7 @@ impl SearchSession {
     }
 
     /// Advance to the next hit, wrapping from the last to the first.
-    pub fn next(&mut self) -> Option<&SearchHit> {
+    pub fn next_hit(&mut self) -> Option<&SearchHit> {
         if self.hits.is_empty() {
             return None;
         }
@@ -174,7 +174,7 @@ impl SearchSession {
     }
 
     /// Step back to the previous hit, wrapping from the first to the last.
-    pub fn prev(&mut self) -> Option<&SearchHit> {
+    pub fn prev_hit(&mut self) -> Option<&SearchHit> {
         if self.hits.is_empty() {
             return None;
         }

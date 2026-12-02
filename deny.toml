@@ -40,4 +40,11 @@ ignore = [
     # Re-evaluate when pinning upgrades.
     "RUSTSEC-2024-0436", # paste
     "RUSTSEC-2026-0192", # ttf-parser
+    # `chrono` (unmaintained) is pulled in by lopdf 0.33 for date handling.
+    # No safe upgrade exists for chrono 0.4.x. Upgrading lopdf to 0.36+ makes
+    # chrono optional, but lopdf 0.38 cannot open password-protected files:
+    # it only parses objects when the empty password authenticates, so the
+    # encryption fixtures (user password "user123") fail to load. Re-evaluate
+    # when lopdf can load encrypted files with a password.
+    "RUSTSEC-2026-0543", # chrono (unmaintained, via lopdf)
 ]
