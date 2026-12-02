@@ -37,6 +37,17 @@ pub enum KeyAction {
     /// presentation mode).
     PresentationNext,
     PresentationPrevious,
+    /// Undo the last edit recorded with `PdfViewer::edit_overlay`.
+    Undo,
+    /// Redo the last undone edit.
+    Redo,
+    /// Open the find box. Search state lives with the embedder (see
+    /// `SearchSession`), so `apply_action` does not handle this.
+    Find,
+    /// Step to the next search hit (embedder-owned, like `Find`).
+    FindNext,
+    /// Step to the previous search hit (embedder-owned, like `Find`).
+    FindPrevious,
 }
 
 /// Default keymap. Embedders can ignore this and roll their own — the
@@ -57,6 +68,11 @@ pub enum KeyAction {
 ///   Ctrl + Tab     → NextTab
 ///   Ctrl + Shift+Tab → PreviousTab
 ///   Ctrl + o       → OpenFile
+///   Ctrl + z       → Undo
+///   Ctrl + y       → Redo
+///   Ctrl + f       → Find
+///   Ctrl + g       → FindNext
+///   Ctrl + Shift+g → FindPrevious
 pub fn default_keymap(action: KeyAction) -> &'static str {
     match action {
         KeyAction::NextPage => "PageDown | Space",
@@ -79,6 +95,11 @@ pub fn default_keymap(action: KeyAction) -> &'static str {
         KeyAction::TogglePresentation => "F5",
         KeyAction::PresentationNext => "PageDown | Space | ArrowRight",
         KeyAction::PresentationPrevious => "PageUp | ArrowLeft",
+        KeyAction::Undo => "Ctrl+z",
+        KeyAction::Redo => "Ctrl+y",
+        KeyAction::Find => "Ctrl+f",
+        KeyAction::FindNext => "Ctrl+g",
+        KeyAction::FindPrevious => "Ctrl+Shift+g",
     }
 }
 
@@ -146,6 +167,12 @@ pub fn apply_action(viewer: &mut PdfViewer, action: KeyAction) -> bool {
             false
         }
         KeyAction::OpenFile => false,
+        KeyAction::Find | KeyAction::FindNext | KeyAction::FindPrevious => {
+            // Search state is owned by the embedder's find UI.
+            false
+        }
+        KeyAction::Undo => viewer.undo_edit().is_some(),
+        KeyAction::Redo => viewer.redo_edit().is_some(),
         KeyAction::TogglePresentation => {
             if viewer.is_presentation_active() {
                 viewer.exit_presentation();
@@ -510,6 +537,11 @@ mod tests {
             KeyAction::TogglePresentation,
             KeyAction::PresentationNext,
             KeyAction::PresentationPrevious,
+            KeyAction::Undo,
+            KeyAction::Redo,
+            KeyAction::Find,
+            KeyAction::FindNext,
+            KeyAction::FindPrevious,
         ] {
             assert!(!default_keymap(action).is_empty());
         }

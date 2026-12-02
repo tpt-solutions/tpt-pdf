@@ -123,6 +123,78 @@ impl SearchController {
     }
 }
 
+/// Next/previous navigation over a result list (the Ctrl+G / Shift+Ctrl+G
+/// behaviour in a viewer). Stepping wraps at both ends. The current hit is
+/// `None` until the first step, so the first `next()` returns hit 0.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchSession {
+    hits: Vec<SearchHit>,
+    current: Option<usize>,
+}
+
+impl SearchSession {
+    pub fn new(hits: Vec<SearchHit>) -> Self {
+        Self {
+            hits,
+            current: None,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.hits.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.hits.is_empty()
+    }
+
+    pub fn hits(&self) -> &[SearchHit] {
+        &self.hits
+    }
+
+    /// Index of the current hit, if any step has been taken.
+    pub fn current_index(&self) -> Option<usize> {
+        self.current
+    }
+
+    pub fn current(&self) -> Option<&SearchHit> {
+        self.current.and_then(|i| self.hits.get(i))
+    }
+
+    /// Advance to the next hit, wrapping from the last to the first.
+    pub fn next(&mut self) -> Option<&SearchHit> {
+        if self.hits.is_empty() {
+            return None;
+        }
+        self.current = Some(match self.current {
+            None => 0,
+            Some(i) => (i + 1) % self.hits.len(),
+        });
+        self.current()
+    }
+
+    /// Step back to the previous hit, wrapping from the first to the last.
+    pub fn prev(&mut self) -> Option<&SearchHit> {
+        if self.hits.is_empty() {
+            return None;
+        }
+        let n = self.hits.len();
+        self.current = Some(match self.current {
+            None => n - 1,
+            Some(i) => (i + n - 1) % n,
+        });
+        self.current()
+    }
+
+    /// Hits on `page_1_indexed`, for highlight drawing.
+    pub fn hits_on_page(&self, page_1_indexed: usize) -> Vec<&SearchHit> {
+        self.hits
+            .iter()
+            .filter(|h| h.page_1_indexed == page_1_indexed)
+            .collect()
+    }
+}
+
 /// Convenience wrapper: build a default controller and run a search.
 pub fn search(doc: &PdfDocument, needle: &str) -> Vec<SearchHit> {
     SearchController::new().search(doc, needle)

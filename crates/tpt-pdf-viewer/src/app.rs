@@ -27,6 +27,8 @@ use tpt_pdf_render::page::PageRenderer;
 use tpt_pdf_render::target::Bitmap;
 
 use crate::editing::{EditingOverlay, FormFiller, PresentationMode, TextSelection};
+use crate::extras::UndoStack;
+use crate::navigation::{History, HistoryEntry, LinkTarget};
 use crate::measurement::{MeasurementController, MeasurementKind};
 use crate::ocr::{self, OcrEngine, OcrError, OcrPageResult};
 use crate::render_pipeline::{JobPriority, RenderConfig, RenderPool, RenderedPage};
@@ -183,6 +185,9 @@ impl GpuRenderer {
     }
 }
 
+/// Number of undoable overlay edits kept per viewer.
+const UNDO_HISTORY_LIMIT: usize = 100;
+
 /// The MVP viewer. Owns the loaded document, the render pool, the
 /// viewport state, the display surface, and the in-memory editing
 /// overlay (annotations, ink, form values, presentation state).
@@ -196,6 +201,8 @@ pub struct PdfViewer {
     renderer: GpuRenderer,
     last_error: Option<String>,
     overlay: EditingOverlay,
+    undo: UndoStack,
+    history: History,
     presentation: PresentationMode,
     measurement: MeasurementController,
     ocr_engine: Arc<dyn OcrEngine>,
@@ -228,6 +235,8 @@ impl PdfViewer {
             renderer: GpuRenderer::new(800, 600),
             last_error: None,
             overlay: EditingOverlay::new(),
+            undo: UndoStack::new(UNDO_HISTORY_LIMIT),
+            history: History::default(),
             presentation,
             measurement: MeasurementController::new(),
             ocr_engine: ocr::default_ocr_engine(),
@@ -285,6 +294,72 @@ impl PdfViewer {
         self.viewport.y = 0.0;
         self.last_error = None;
         Ok(())
+    }
+
+    /// Jump to `page` (0-indexed, as [`PdfViewer::goto_page`]) and record
+    /// the page being left so [`PdfViewer::history_back`] can return to it.
+    /// Navigating to the current page records nothing.
+    pub fn navigate_to(&mut self, page: usize) -> PdfResult<()> {
+        if page == self.current_page {
+            return self.goto_page(page);
+        }
+        let left = self.current_page;
+        // An out-of-range page fails here, before anything is recorded.
+        self.goto_page(page)?;
+        self.history.push(HistoryEntry {
+            page_1_indexed: left + 1,
+            from: None,
+        });
+        Ok(())
+    }
+
+    /// Follow a link. Internal links navigate and are recorded in history;
+    /// returns `Ok(false)` for external, file and other targets, which the
+    /// embedder must handle itself.
+    pub fn follow_link(&mut self, target: &LinkTarget) -> PdfResult<bool> {
+        match target {
+            // Link targets are 1-indexed; goto_page is 0-indexed.
+            LinkTarget::Internal(page_1) if *page_1 >= 1 => {
+                self.navigate_to(page_1 - 1)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Return to the previously recorded page. Returns `false` when there is
+    /// no history.
+    pub fn history_back(&mut self) -> bool {
+        let here = self.current_history_entry();
+        match self.history.go_back(here) {
+            Some(entry) => self.goto_page(entry.page_1_indexed - 1).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Redo a [`PdfViewer::history_back`]. Returns `false` when there is no
+    /// forward history.
+    pub fn history_forward(&mut self) -> bool {
+        let here = self.current_history_entry();
+        match self.history.go_forward(here) {
+            Some(entry) => self.goto_page(entry.page_1_indexed - 1).is_ok(),
+            None => false,
+        }
+    }
+
+    pub fn can_history_back(&self) -> bool {
+        self.history.can_go_back()
+    }
+
+    pub fn can_history_forward(&self) -> bool {
+        self.history.can_go_forward()
+    }
+
+    fn current_history_entry(&self) -> HistoryEntry {
+        HistoryEntry {
+            page_1_indexed: self.current_page + 1,
+            from: None,
+        }
     }
 
     /// Advance one page if possible. Returns `false` if already on the
@@ -502,8 +577,42 @@ impl PdfViewer {
         &self.overlay
     }
 
+    /// Direct mutable access to the overlay. Edits made through this
+    /// reference are **not** recorded for undo; use [`PdfViewer::edit_overlay`]
+    /// for undoable edits.
     pub fn overlay_mut(&mut self) -> &mut EditingOverlay {
         &mut self.overlay
+    }
+
+    /// Run `f` against the overlay as one undoable edit. A snapshot is taken
+    /// before `f` runs and the edit is labelled `label`. Any pending redo
+    /// steps are discarded.
+    pub fn edit_overlay<R>(
+        &mut self,
+        label: impl Into<String>,
+        f: impl FnOnce(&mut EditingOverlay) -> R,
+    ) -> R {
+        self.undo.snapshot(label, &self.overlay);
+        f(&mut self.overlay)
+    }
+
+    /// Undo the most recent [`PdfViewer::edit_overlay`] edit. Returns its
+    /// label, or `None` when there is nothing to undo.
+    pub fn undo_edit(&mut self) -> Option<String> {
+        self.undo.undo(&mut self.overlay)
+    }
+
+    /// Redo the most recently undone edit. Returns its label, or `None`.
+    pub fn redo_edit(&mut self) -> Option<String> {
+        self.undo.redo(&mut self.overlay)
+    }
+
+    pub fn can_undo_edit(&self) -> bool {
+        self.undo.can_undo()
+    }
+
+    pub fn can_redo_edit(&self) -> bool {
+        self.undo.can_redo()
     }
 
     /// Apply a [`FormFiller`] against the loaded document's widgets.

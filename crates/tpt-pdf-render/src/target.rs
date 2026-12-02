@@ -8,6 +8,19 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
+    /// Encode the bitmap as PNG bytes in memory (no file system needed).
+    pub fn to_png_bytes(&self) -> crate::PdfResult<Vec<u8>> {
+        let expected = (self.width as usize) * (self.height as usize) * 4;
+        if self.data.len() != expected {
+            return Err(crate::PdfError::Render("invalid bitmap dimensions".into()));
+        }
+        let mut out = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut out)
+            .write_image(&self.data, self.width, self.height, image::ColorType::Rgba8)
+            .map_err(|e| crate::PdfError::Render(format!("PNG encode failed: {e}")))?;
+        Ok(out)
+    }
+
     pub fn save_as_png(&self, path: &std::path::Path) -> crate::PdfResult<()> {
         let img = image::RgbaImage::from_raw(self.width, self.height, self.data.clone())
             .ok_or_else(|| crate::PdfError::Render("invalid bitmap dimensions".into()))?;

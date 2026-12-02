@@ -469,7 +469,7 @@ fn generate_p256_key() -> crate::PdfResult<SigningKey> {
 /// Issuer equals subject; the certificate carries only a keyUsage
 /// extension (digitalSignature), marked critical.
 fn build_self_signed_cert(key: &SigningKey, common_name: &str) -> crate::PdfResult<Vec<u8>> {
-    let point = key.verifying_key().to_encoded_point(false);
+    let point = key.verifying_key().to_sec1_point(false);
 
     let mut serial = [0u8; 16];
     getrandom::fill(&mut serial)

@@ -43,13 +43,14 @@ pub use editing::{
     build_accessible_summary, character_index, fill_form, form_tab_order, handle_file_drop,
     write_form_fields_to_pdf,
     handle_file_drops, select_text_on_page, AccessibleHeading, AccessibleSummary, CharacterHit,
-    CommentReply, EditingOverlay, FileDropEvent, FileDropOutcome, FormFiller, FormValue, InkStroke,
-    OverlayAnnotation, PresentationMode, PresentationState, Rect, Rgb,
+    CommentFilter, CommentReply, CommentRow, EditingOverlay, FileDropEvent, FileDropOutcome, FormFiller, FormValue, InkStroke,
+    OverlayAnnotation, PresentationMode, PresentationState, Rect, Rgb, STAMP_LIBRARY,
     ShapeKind as OverlayShapeKind, StampImage, TextSelection, VisualSignatureKind,
 };
 pub use extras::{
     build_reflow_view, compare_documents, extract_to_csv, flatten_overlay, identify_fonts,
-    make_sign_request, revision_overlay, run_batch, self_sign_in_viewer, Autosave, AutosaveEntry,
+    make_sign_request, revision_overlay, run_batch, self_sign_in_viewer, sign_request_sidecar_path,
+    write_sign_request, Autosave, AutosaveEntry,
     BatchEntry, BatchOp, DiffEntry, DocumentDiff, DocumentLibrary, ExtractionRule, FlattenReport,
     FontMatch, LibraryEntry, ReflowParagraph, ReflowView, SelfSignResult, SignRequest, UndoStack,
 };
@@ -80,7 +81,7 @@ pub use render_pipeline::{
     render_tile, CacheStats, JobPriority, PageCache, Prefetcher, RenderConfig, RenderPool,
     RenderRequest, RenderedBitmap, RenderedPage, TileGrid, TileSpec,
 };
-pub use search::{search, search_page, SearchController, SearchHit};
+pub use search::{search, search_page, SearchController, SearchHit, SearchSession};
 pub use shell::{
     apply_action, classify_drop, decode_file_uri, default_keymap, looks_like_pdf,
     open_dropped_path, open_dropped_paths, DarkMode, DropKind, KeyAction, RecentFiles, Tab,

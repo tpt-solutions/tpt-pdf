@@ -27,6 +27,24 @@
 //! the nearest vector feature (vertex or on-line projection) within a
 //! tolerance. The module's measurement data model is unchanged — the
 //! snapper only adjusts the *input* click coordinate.
+//!
+//! Closed paths: a click on a filled or stroked closed path measures its
+//! filled region, with holes subtracted under the path's fill rule.
+//!
+//! Crossing rule: an edge pair counts as a crossing only when the two edges
+//! cross properly, meaning the crossing point lies strictly inside both
+//! segments. Touching contacts do not count: a shared vertex, an endpoint
+//! lying on another edge, or a vertex touching an edge at one point. Two
+//! squares that share a single corner, or a triangle whose vertex touches a
+//! square's edge, are measured normally. Collinear edges that overlap over a
+//! positive length do count.
+//!
+//! Unsupported shapes: if two closed subpaths of the same path cross (for
+//! example overlapping squares), or a single subpath crosses itself (for
+//! example a bow-tie drawn as one ring), the click returns
+//! [`GeometryClick::Unsupported`] and commits nothing. The filled region there
+//! cannot be measured reliably with this model, and a self-crossing ring's
+//! signed area would cancel between its lobes.
 
 use serde::{Deserialize, Serialize};
 
@@ -557,6 +575,11 @@ pub enum GeometryClick {
     /// The click landed in an unfilled region inside a captured path, such
     /// as a hole. Nothing is committed and no area is reported.
     InHole,
+    /// The click hit a closed path whose subpaths cross or touch each other
+    /// (for example two overlapping squares in one fill). No area or
+    /// perimeter is reported and nothing is committed. `reason` is a fixed
+    /// description such as `"crossing subpaths"`.
+    Unsupported { reason: &'static str },
     /// Ordinary click handling. `Some(index)` if this click committed a
     /// measurement.
     Click(Option<usize>),
@@ -1126,6 +1149,9 @@ impl MeasurementController {
             && matches!(self.draft, MeasurementDraft::None);
         if captures_closed {
             if let Some(hit) = closed_path_at(geom, point, tolerance) {
+                if let Some(reason) = hit.unsupported {
+                    return GeometryClick::Unsupported { reason };
+                }
                 if hit.in_hole {
                     return GeometryClick::InHole;
                 }
@@ -1567,9 +1593,10 @@ mod tests {
 
 /// Number of chords each cubic Bezier segment is flattened into when a
 /// closed path contains curves. A four-arc circle therefore becomes 128
-/// chords. Measured against the exact circle, its area is within 0.02 %
-/// and its perimeter within 0.01 %. With 8 chords per arc (32 in total)
-/// the area error is 0.6 %, so the count was not reduced.
+/// chords. Against the exact circle (pi r^2 and 2 pi r) the measured
+/// relative errors are -1.22e-4 for the area and +3.98e-5 for the
+/// perimeter, both within the 1e-3 budget, so no adaptive subdivision is
+/// applied.
 const CURVE_CHORDS: usize = 32;
 
 /// A closed region from the page geometry that the user clicked on, with
@@ -1594,6 +1621,10 @@ pub struct ClosedPathHit {
     /// True when the click lies in an unfilled region inside the path, for
     /// example inside a hole. No area is reported in that case.
     pub in_hole: bool,
+    /// `Some(reason)` when the path cannot be measured reliably, currently
+    /// only when two of its closed subpaths cross or touch. Area and
+    /// perimeter are zero in that case and must not be reported.
+    pub unsupported: Option<&'static str>,
 }
 
 /// Find the smallest closed fill or stroke path that the click lies inside
@@ -1627,13 +1658,149 @@ pub fn closed_path_at(geom: &PageGeometry, click: [f64; 2], tolerance: f64) -> O
             .into_iter()
             .filter(|s| s.closed && s.pts.len() >= 3)
             .collect();
-        if let Some((key, hit)) = resolve_click(&subpaths, click, tolerance, path.even_odd) {
+        if let Some((key, mut hit)) = resolve_click(&subpaths, click, tolerance, path.even_odd) {
+            if let Some(reason) = unsupported_reason(&subpaths) {
+                // Crossing edges make the filled region ambiguous under this
+                // model, so the hit is reported as unsupported with no numbers.
+                hit.unsupported = Some(reason);
+                hit.area_points_sq = 0.0;
+                hit.perimeter_points = 0.0;
+                hit.holes.clear();
+            }
             if best.as_ref().is_none_or(|(k, _)| key < *k) {
                 best = Some((key, hit));
             }
         }
     }
     best.map(|(_, hit)| hit)
+}
+
+/// Reason string for [`ClosedPathHit::unsupported`] and
+/// [`GeometryClick::Unsupported`] when two subpaths properly cross.
+const CROSSING_REASON: &str = "crossing subpaths";
+
+/// Reason string for [`ClosedPathHit::unsupported`] and
+/// [`GeometryClick::Unsupported`] when one subpath crosses itself.
+const SELF_INTERSECTING_REASON: &str = "self-intersecting subpath";
+
+/// Why the subpaths of one path cannot be measured, or `None` when they can.
+/// A proper crossing inside a single subpath is checked before crossings
+/// between different subpaths.
+fn unsupported_reason(subpaths: &[Subpath]) -> Option<&'static str> {
+    if subpaths.iter().any(|s| self_intersects(&s.pts)) {
+        Some(SELF_INTERSECTING_REASON)
+    } else if subpaths_cross(subpaths) {
+        Some(CROSSING_REASON)
+    } else {
+        None
+    }
+}
+
+/// True when edges of two different closed subpaths conflict (see
+/// [`segments_conflict`]). Subpaths whose bounding boxes are disjoint are
+/// skipped early.
+fn subpaths_cross(subpaths: &[Subpath]) -> bool {
+    if subpaths.len() < 2 {
+        return false;
+    }
+    for i in 0..subpaths.len() {
+        for j in (i + 1)..subpaths.len() {
+            let (a, b) = (&subpaths[i].pts, &subpaths[j].pts);
+            if !bbox_overlaps(a, b) {
+                continue;
+            }
+            for (p, q) in polygon_edges(a) {
+                for (r, s) in polygon_edges(b) {
+                    if segments_conflict(p, q, r, s) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// True when two non-adjacent edges of one subpath properly cross. Consecutive
+/// edges are skipped, and so is the closing edge against the first edge, since
+/// they meet at a shared vertex by construction.
+fn self_intersects(pts: &[[f64; 2]]) -> bool {
+    let n = pts.len();
+    if n < 4 {
+        // A triangle's edges are all consecutive.
+        return false;
+    }
+    let edges: Vec<([f64; 2], [f64; 2])> = polygon_edges(pts).collect();
+    for i in 0..n {
+        for j in (i + 2)..n {
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            if proper_crossing(edges[i].0, edges[i].1, edges[j].0, edges[j].1) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn bbox_overlaps(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
+    let bounds = |pts: &[[f64; 2]]| {
+        pts.iter().fold(
+            ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
+            |(lo, hi), p| {
+                (
+                    [lo[0].min(p[0]), lo[1].min(p[1])],
+                    [hi[0].max(p[0]), hi[1].max(p[1])],
+                )
+            },
+        )
+    };
+    let (alo, ahi) = bounds(a);
+    let (blo, bhi) = bounds(b);
+    (0..2).all(|k| alo[k] <= bhi[k] && blo[k] <= ahi[k])
+}
+
+/// Sign of the cross product (b - a) x (c - a): +1, -1 or 0.
+fn orient(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> i8 {
+    let v = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    if v > 0.0 {
+        1
+    } else if v < 0.0 {
+        -1
+    } else {
+        0
+    }
+}
+
+/// True when segments `pq` and `rs` properly cross: each segment's endpoints
+/// lie strictly on opposite sides of the other segment's line, so the crossing
+/// point is interior to both. Any touching contact (an endpoint lying on the
+/// other segment, or a shared vertex) is not a proper crossing.
+fn proper_crossing(p: [f64; 2], q: [f64; 2], r: [f64; 2], s: [f64; 2]) -> bool {
+    let o1 = orient(p, q, r);
+    let o2 = orient(p, q, s);
+    let o3 = orient(r, s, p);
+    let o4 = orient(r, s, q);
+    o1 * o2 < 0 && o3 * o4 < 0
+}
+
+/// True when segments `pq` and `rs`, from different subpaths, conflict: they
+/// properly cross, or they are collinear and overlap over a positive length.
+/// Touching at a single point (a shared vertex, or an endpoint on the other
+/// segment) does not conflict.
+fn segments_conflict(p: [f64; 2], q: [f64; 2], r: [f64; 2], s: [f64; 2]) -> bool {
+    let o1 = orient(p, q, r);
+    let o2 = orient(p, q, s);
+    if o1 == 0 && o2 == 0 {
+        // Collinear: compare the overlap of the two intervals on the axis
+        // that spans the line.
+        let axis = if p[0] != q[0] { 0 } else { 1 };
+        let (lo1, hi1) = (p[axis].min(q[axis]), p[axis].max(q[axis]));
+        let (lo2, hi2) = (r[axis].min(s[axis]), r[axis].max(s[axis]));
+        return lo1.max(lo2) < hi1.min(hi2);
+    }
+    proper_crossing(p, q, r, s)
 }
 
 /// One subpath flattened to a polygon, with its measured properties.
@@ -1768,6 +1935,7 @@ fn resolve_click(
             perimeter_points: s.perimeter,
             approximate: s.curved,
             in_hole: false,
+            unsupported: None,
         };
         return Some((area, hit));
     }
@@ -1808,6 +1976,7 @@ fn resolve_click(
             perimeter_points: 0.0,
             approximate: s.curved,
             in_hole: true,
+            unsupported: None,
         };
         return Some((key, hit));
     }
@@ -1868,6 +2037,7 @@ fn resolve_click(
         perimeter_points: perimeter,
         approximate,
         in_hole: false,
+        unsupported: None,
     };
     Some((key, hit))
 }
@@ -2116,5 +2286,147 @@ mod closed_path_tests {
             color: None,
         };
         assert!(closed_path_at(&geom(vec![open]), [5.0, 5.0], 1.0).is_none());
+    }
+
+    #[test]
+    fn overlapping_subpaths_are_unsupported() {
+        // Two 10 x 10 squares overlapping in a 5 x 5 corner, one fill.
+        let segments = [
+            ring(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+            ring(&[(5.0, 5.0), (15.0, 5.0), (15.0, 15.0), (5.0, 15.0)]),
+        ]
+        .concat();
+        let g = geom(vec![tpt_pdf_render::GeometryPath {
+            segments,
+            kind: GeometryKind::Fill,
+            even_odd: false,
+            color: None,
+        }]);
+        let hit = closed_path_at(&g, [2.0, 2.0], 1.0).expect("inside the first square");
+        assert_eq!(hit.unsupported, Some("crossing subpaths"));
+        assert_eq!(hit.area_points_sq, 0.0);
+        assert_eq!(hit.perimeter_points, 0.0);
+    }
+
+    #[test]
+    fn nested_subpath_is_not_crossing() {
+        // Inner square strictly inside the outer one: measured, not unsupported.
+        let g = square_with_hole(false, false);
+        let hit = closed_path_at(&g, [5.0, 5.0], 1.0).unwrap();
+        assert_eq!(hit.unsupported, None);
+        assert!((hit.area_points_sq - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn disjoint_subpaths_are_not_crossing() {
+        let g = geom(vec![tpt_pdf_render::GeometryPath {
+            segments: [
+                ring(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+                ring(&[(20.0, 20.0), (30.0, 20.0), (30.0, 25.0), (20.0, 25.0)]),
+            ]
+            .concat(),
+            kind: GeometryKind::Fill,
+            even_odd: false,
+            color: None,
+        }]);
+        assert_eq!(closed_path_at(&g, [5.0, 5.0], 1.0).unwrap().unsupported, None);
+        assert_eq!(closed_path_at(&g, [25.0, 22.0], 1.0).unwrap().unsupported, None);
+    }
+
+    #[test]
+    fn segment_conflict_rules() {
+        // Proper crossing.
+        assert!(segments_conflict([0.0, 0.0], [10.0, 10.0], [0.0, 10.0], [10.0, 0.0]));
+        // Endpoint of one lies on the interior of the other (T touch): contact
+        // at a single point is not a crossing.
+        assert!(!segments_conflict([0.0, 0.0], [10.0, 0.0], [5.0, 0.0], [5.0, 5.0]));
+        // Same contact from the other side of the line.
+        assert!(!segments_conflict([0.0, 0.0], [10.0, 0.0], [5.0, -5.0], [5.0, 0.0]));
+        // Two segments that cross strictly inside both: a proper crossing.
+        assert!(segments_conflict([0.0, 0.0], [10.0, 0.0], [5.0, -5.0], [5.0, 5.0]));
+        // Collinear overlap over positive length.
+        assert!(segments_conflict([0.0, 0.0], [10.0, 0.0], [5.0, 0.0], [20.0, 0.0]));
+        // Collinear, end to end: touching at a single point only.
+        assert!(!segments_conflict([0.0, 0.0], [10.0, 0.0], [10.0, 0.0], [20.0, 0.0]));
+        // Shared endpoint with a non-collinear angle.
+        assert!(!segments_conflict([0.0, 0.0], [10.0, 0.0], [0.0, 0.0], [0.0, 10.0]));
+        // Parallel, separated.
+        assert!(!segments_conflict([0.0, 0.0], [10.0, 0.0], [0.0, 1.0], [10.0, 1.0]));
+    }
+
+    fn fill_path(segments: Vec<PathSegment>) -> tpt_pdf_render::GeometryPath {
+        tpt_pdf_render::GeometryPath {
+            segments,
+            kind: GeometryKind::Fill,
+            even_odd: false,
+            color: None,
+        }
+    }
+
+    #[test]
+    fn bow_tie_subpath_is_self_intersecting() {
+        // Bow-tie as one subpath: its two lobes meet at (5, 5).
+        let bow_tie = fill_path(ring(&[(0.0, 0.0), (10.0, 10.0), (10.0, 0.0), (0.0, 10.0)]));
+        let hit = closed_path_at(&geom(vec![bow_tie]), [9.0, 5.0], 1.0).expect("inside a lobe");
+        assert_eq!(hit.unsupported, Some("self-intersecting subpath"));
+        assert_eq!(hit.area_points_sq, 0.0);
+        assert_eq!(hit.perimeter_points, 0.0);
+    }
+
+    #[test]
+    fn self_intersects_skips_adjacent_edges_and_touching_contact() {
+        // Convex and simple polygons never self-intersect.
+        let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        assert!(!self_intersects(&square));
+        // A triangle has only consecutive edges.
+        assert!(!self_intersects(&[[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]]));
+        // Vertex (50, 0) touches a non-adjacent edge at one point: not a crossing.
+        let touching = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [50.0, 0.0]];
+        assert!(!self_intersects(&touching));
+        // A real bow-tie crosses at (5, 5).
+        assert!(self_intersects(&[[0.0, 0.0], [10.0, 10.0], [10.0, 0.0], [0.0, 10.0]]));
+    }
+
+    #[test]
+    fn squares_sharing_one_corner_are_measured() {
+        let g = geom(vec![fill_path(
+            [
+                ring(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+                ring(&[(10.0, 10.0), (20.0, 10.0), (20.0, 20.0), (10.0, 20.0)]),
+            ]
+            .concat(),
+        )]);
+        let hit = closed_path_at(&g, [5.0, 5.0], 1.0).unwrap();
+        assert_eq!(hit.unsupported, None);
+        assert!((hit.area_points_sq - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn triangle_vertex_touching_square_edge_is_measured() {
+        // Triangle apex (5, 10) lies on the square's top edge, outside the square.
+        let g = geom(vec![fill_path(
+            [
+                ring(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+                ring(&[(5.0, 10.0), (8.0, 15.0), (2.0, 15.0)]),
+            ]
+            .concat(),
+        )]);
+        let hit = closed_path_at(&g, [5.0, 5.0], 1.0).unwrap();
+        assert_eq!(hit.unsupported, None);
+        assert!((hit.area_points_sq - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn convex_polygon_area_is_exact_shoelace() {
+        // Vertices (0,0), (10,0), (12,6), (3,8): shoelace area 138 / 2 = 69.
+        let g = geom(vec![fill_path(ring(&[
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (12.0, 6.0),
+            (3.0, 8.0),
+        ]))]);
+        let hit = closed_path_at(&g, [5.0, 3.0], 1.0).unwrap();
+        assert_eq!(hit.unsupported, None);
+        assert!((hit.area_points_sq - 69.0).abs() < 1e-9);
     }
 }

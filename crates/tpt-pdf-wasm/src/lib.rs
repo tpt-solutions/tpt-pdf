@@ -2,8 +2,7 @@
 //!
 //! The exported functions take the raw bytes of a PDF (for example from a
 //! `Uint8Array` returned by `File.arrayBuffer()`) and return text, JSON or
-//! Markdown. Rendering is not exported yet: the render crate has not been
-//! verified for `wasm32-unknown-unknown`.
+//! Markdown, and `render_page_png` returns a PNG of one page.
 //!
 //! The logic lives in plain Rust functions returning `Result<_, String>` so it
 //! can be unit-tested on the host; the `#[wasm_bindgen]` wrappers only convert
@@ -85,6 +84,28 @@ pub fn to_markdown(bytes: &[u8]) -> Result<String, JsError> {
     to_markdown_impl(bytes).map_err(|e| JsError::new(&e))
 }
 
+/// Render one page (1-based) at `dpi` and return it as PNG bytes.
+pub fn render_page_png_impl(bytes: &[u8], page_1_indexed: u32, dpi: f64) -> Result<Vec<u8>, String> {
+    if !(dpi.is_finite() && dpi > 0.0) {
+        return Err(format!("dpi must be a positive number, got {dpi}"));
+    }
+    let doc = load(bytes)?;
+    let page = page(&doc, page_1_indexed)?;
+    let renderer = tpt_pdf_render::page::PageRenderer::new();
+    let bitmap = renderer
+        .render_to_bitmap(&doc, &page, dpi)
+        .map_err(|e| format!("render failed: {e}"))?;
+    bitmap
+        .to_png_bytes()
+        .map_err(|e| format!("PNG encode failed: {e}"))
+}
+
+/// Render one page (1-based) at `dpi` (for example 96 or 150) as PNG bytes.
+#[wasm_bindgen]
+pub fn render_page_png(bytes: &[u8], page: u32, dpi: f64) -> Result<Vec<u8>, JsError> {
+    render_page_png_impl(bytes, page, dpi).map_err(|e| JsError::new(&e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,6 +121,14 @@ mod tests {
     fn page_count_matches_fixture() {
         assert_eq!(page_count_impl(&fixture("simple.pdf")).unwrap(), 1);
         assert!(page_count_impl(&fixture("multi_page.pdf")).unwrap() > 1);
+    }
+
+    #[test]
+    fn render_page_png_returns_png_bytes() {
+        let png = render_page_png_impl(&fixture("simple.pdf"), 1, 72.0).unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        assert!(render_page_png_impl(&fixture("simple.pdf"), 1, 0.0).is_err());
+        assert!(render_page_png_impl(&fixture("simple.pdf"), 99, 72.0).is_err());
     }
 
     #[test]

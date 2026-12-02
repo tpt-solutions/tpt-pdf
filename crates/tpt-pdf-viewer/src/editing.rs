@@ -325,6 +325,176 @@ impl EditingOverlay {
     }
 }
 
+/// Standard stamp names offered by the built-in stamp library. Stamps
+/// created with [`OverlayAnnotation::library_stamp`] must use one of these.
+pub const STAMP_LIBRARY: &[&str] = &[
+    "Approved",
+    "Not Approved",
+    "Draft",
+    "Final",
+    "Confidential",
+    "For Comment",
+    "Received",
+    "Reviewed",
+    "Rejected",
+    "Void",
+];
+
+/// Filter for the comment review panel. `None` fields match everything.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommentFilter {
+    pub author: Option<String>,
+    pub page_1_indexed: Option<usize>,
+    pub resolved: Option<bool>,
+}
+
+/// One row in the comment review panel. `index` is the annotation index,
+/// which is the handle used by the other comment operations.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommentRow {
+    pub index: usize,
+    pub page_1_indexed: usize,
+    /// Anchor rect for jump-to-location; `None` for page-level comments.
+    pub anchor: Option<Rect>,
+    pub author: String,
+    pub body: String,
+    pub created_at_unix: i64,
+    pub resolved: bool,
+    pub reply_count: usize,
+}
+
+impl OverlayAnnotation {
+    /// A stamp using one of the names in [`STAMP_LIBRARY`]. Returns `None`
+    /// for names outside the library.
+    pub fn library_stamp(
+        page_1_indexed: usize,
+        rect: Rect,
+        name: &str,
+        author: Option<String>,
+    ) -> Option<Self> {
+        STAMP_LIBRARY.contains(&name).then(|| OverlayAnnotation::Stamp {
+            page_1_indexed,
+            rect,
+            name: name.to_string(),
+            custom_image: None,
+            author,
+        })
+    }
+}
+
+impl EditingOverlay {
+    /// Add a comment and return its annotation index (the comment handle).
+    pub fn add_comment(
+        &mut self,
+        page_1_indexed: usize,
+        anchor: Option<Rect>,
+        body: impl Into<String>,
+        author: impl Into<String>,
+        created_at_unix: i64,
+    ) -> usize {
+        self.annotations.push(OverlayAnnotation::Comment {
+            page_1_indexed,
+            anchor,
+            body: body.into(),
+            author: author.into(),
+            created_at_unix,
+            resolved: false,
+            replies: Vec::new(),
+        });
+        self.annotations.len() - 1
+    }
+
+    /// Append a reply to the comment at `index`. Returns the new reply id,
+    /// or `None` if `index` is not a comment.
+    pub fn add_comment_reply(
+        &mut self,
+        index: usize,
+        body: impl Into<String>,
+        author: impl Into<String>,
+        created_at_unix: i64,
+    ) -> Option<u64> {
+        let id = self.next_comment_id();
+        match self.annotations.get_mut(index)? {
+            OverlayAnnotation::Comment { replies, .. } => {
+                replies.push(CommentReply {
+                    id,
+                    body: body.into(),
+                    author: author.into(),
+                    created_at_unix,
+                });
+                Some(id)
+            }
+            _ => None,
+        }
+    }
+
+    /// Mark the comment at `index` resolved or open. Returns `false` if
+    /// `index` is not a comment.
+    pub fn set_comment_resolved(&mut self, index: usize, resolved: bool) -> bool {
+        match self.annotations.get_mut(index) {
+            Some(OverlayAnnotation::Comment {
+                resolved: r, ..
+            }) => {
+                *r = resolved;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Comment review panel rows, oldest first, after applying `filter`.
+    pub fn comment_panel(&self, filter: &CommentFilter) -> Vec<CommentRow> {
+        let mut rows: Vec<CommentRow> = self
+            .annotations
+            .iter()
+            .enumerate()
+            .filter_map(|(index, a)| match a {
+                OverlayAnnotation::Comment {
+                    page_1_indexed,
+                    anchor,
+                    body,
+                    author,
+                    created_at_unix,
+                    resolved,
+                    replies,
+                } => Some(CommentRow {
+                    index,
+                    page_1_indexed: *page_1_indexed,
+                    anchor: *anchor,
+                    author: author.clone(),
+                    body: body.clone(),
+                    created_at_unix: *created_at_unix,
+                    resolved: *resolved,
+                    reply_count: replies.len(),
+                }),
+                _ => None,
+            })
+            .filter(|row| {
+                filter.author.as_deref().is_none_or(|a| row.author == a)
+                    && filter
+                        .page_1_indexed
+                        .is_none_or(|p| row.page_1_indexed == p)
+                    && filter.resolved.is_none_or(|r| row.resolved == r)
+            })
+            .collect();
+        rows.sort_by_key(|r| (r.created_at_unix, r.index));
+        rows
+    }
+
+    /// Where the panel should jump for the comment at `index`: its page and
+    /// anchor rect (`None` anchor means the top of the page).
+    pub fn comment_jump_target(&self, index: usize) -> Option<(usize, Option<Rect>)> {
+        match self.annotations.get(index)? {
+            OverlayAnnotation::Comment {
+                page_1_indexed,
+                anchor,
+                ..
+            } => Some((*page_1_indexed, *anchor)),
+            _ => None,
+        }
+    }
+}
+
 fn matches_page(a: &OverlayAnnotation, page_1_indexed: usize) -> bool {
     match a {
         OverlayAnnotation::Highlight {

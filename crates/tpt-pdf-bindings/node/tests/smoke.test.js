@@ -17,7 +17,7 @@ const tpt = require('..');
 
 test('version returns a non-empty string', () => {
   const v = tpt.version();
-  assert.ok(typeof v === 'string' && v.length > 0, `version was ${v!}`);
+  assert.ok(typeof v === 'string' && v.length > 0, `version was ${v}`);
 });
 
 test('build, save, reload, extract, render', () => {

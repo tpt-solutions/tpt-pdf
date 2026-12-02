@@ -1,0 +1,259 @@
+//! Phase 10.2 / 10.3 / 10.5 / 10.7 wiring tests: search stepping, the
+//! comment review panel, the stamp library, undo/redo through `PdfViewer`,
+//! keymap actions, page history with link following, and the sign-request
+//! sidecar file.
+
+use tpt_pdf_core::PdfDocument;
+use tpt_pdf_viewer::{
+    apply_action, fixtures, write_sign_request, sign_request_sidecar_path, CommentFilter,
+    KeyAction, LinkTarget, OverlayAnnotation, PdfViewer, SearchHit, SearchSession, STAMP_LIBRARY,
+};
+
+fn viewer_with_pages(n: usize) -> PdfViewer {
+    let doc = PdfDocument::load(&fixtures::multi_page(n)).expect("load multi-page fixture");
+    PdfViewer::new(doc).expect("viewer")
+}
+
+fn hit(page: usize, offset: usize) -> SearchHit {
+    SearchHit {
+        page_1_indexed: page,
+        char_offset: offset,
+        length: 3,
+        context: String::new(),
+    }
+}
+
+// ---------------------------------------------------------------- search
+
+#[test]
+fn search_session_steps_forward_and_wraps() {
+    let mut s = SearchSession::new(vec![hit(1, 0), hit(2, 5), hit(3, 9)]);
+    assert_eq!(s.current_index(), None);
+    assert_eq!(s.next().map(|h| h.page_1_indexed), Some(1));
+    assert_eq!(s.next().map(|h| h.page_1_indexed), Some(2));
+    assert_eq!(s.next().map(|h| h.page_1_indexed), Some(3));
+    // Wraps from the last hit back to the first.
+    assert_eq!(s.next().map(|h| h.page_1_indexed), Some(1));
+}
+
+#[test]
+fn search_session_steps_backward_and_wraps() {
+    let mut s = SearchSession::new(vec![hit(1, 0), hit(2, 5), hit(3, 9)]);
+    // The first backward step from "no current hit" lands on the last hit.
+    assert_eq!(s.prev().map(|h| h.page_1_indexed), Some(3));
+    assert_eq!(s.prev().map(|h| h.page_1_indexed), Some(2));
+    assert_eq!(s.prev().map(|h| h.page_1_indexed), Some(1));
+    assert_eq!(s.prev().map(|h| h.page_1_indexed), Some(3));
+}
+
+#[test]
+fn search_session_empty_returns_none() {
+    let mut s = SearchSession::new(Vec::new());
+    assert!(s.is_empty());
+    assert!(s.next().is_none());
+    assert!(s.prev().is_none());
+    assert!(s.current().is_none());
+}
+
+#[test]
+fn search_session_filters_hits_by_page() {
+    let s = SearchSession::new(vec![hit(1, 0), hit(2, 5), hit(2, 40)]);
+    assert_eq!(s.hits_on_page(2).len(), 2);
+    assert_eq!(s.hits_on_page(7).len(), 0);
+}
+
+// ------------------------------------------------------- comment review panel
+
+#[test]
+fn comment_panel_filters_by_author_page_and_resolution() {
+    let mut v = viewer_with_pages(3);
+    let o = v.overlay_mut();
+    let a = o.add_comment(1, Some([10.0, 10.0, 50.0, 30.0]), "check this", "alice", 100);
+    let b = o.add_comment(2, None, "page note", "bob", 200);
+    let c = o.add_comment(1, None, "follow up", "alice", 300);
+    assert!(o.set_comment_resolved(a, true));
+    assert_eq!(o.add_comment_reply(c, "done", "bob", 400).is_some(), true);
+
+    let all = o.comment_panel(&CommentFilter::default());
+    assert_eq!(all.len(), 3);
+    // Oldest first.
+    assert_eq!(all.iter().map(|r| r.index).collect::<Vec<_>>(), vec![a, b, c]);
+    assert_eq!(all[2].reply_count, 1);
+
+    let alice = o.comment_panel(&CommentFilter {
+        author: Some("alice".into()),
+        ..Default::default()
+    });
+    assert_eq!(alice.len(), 2);
+
+    let open_on_page_1 = o.comment_panel(&CommentFilter {
+        page_1_indexed: Some(1),
+        resolved: Some(false),
+        ..Default::default()
+    });
+    assert_eq!(open_on_page_1.len(), 1);
+    assert_eq!(open_on_page_1[0].index, c);
+}
+
+#[test]
+fn comment_jump_target_reports_page_and_anchor() {
+    let mut v = viewer_with_pages(3);
+    let o = v.overlay_mut();
+    let anchored = o.add_comment(2, Some([1.0, 2.0, 3.0, 4.0]), "x", "alice", 1);
+    let page_level = o.add_comment(3, None, "y", "alice", 2);
+    assert_eq!(
+        o.comment_jump_target(anchored),
+        Some((2, Some([1.0, 2.0, 3.0, 4.0])))
+    );
+    assert_eq!(o.comment_jump_target(page_level), Some((3, None)));
+    // Not a comment: a stamp at index 0 is rejected.
+    let stamp = OverlayAnnotation::library_stamp(1, [0.0; 4], "Draft", None).unwrap();
+    let idx = o.push_annotation(stamp) as usize;
+    assert_eq!(o.comment_jump_target(idx), None);
+    assert!(!o.set_comment_resolved(idx, true));
+    assert!(o.add_comment_reply(idx, "nope", "a", 0).is_none());
+}
+
+// ------------------------------------------------------------ stamp library
+
+#[test]
+fn stamp_library_accepts_only_library_names() {
+    assert!(STAMP_LIBRARY.contains(&"Approved"));
+    assert!(OverlayAnnotation::library_stamp(1, [0.0; 4], "Approved", None).is_some());
+    assert!(OverlayAnnotation::library_stamp(1, [0.0; 4], "Bogus", None).is_none());
+    match OverlayAnnotation::library_stamp(2, [1.0; 4], "Void", Some("carol".into())) {
+        Some(OverlayAnnotation::Stamp {
+            page_1_indexed,
+            name,
+            author,
+            custom_image,
+            ..
+        }) => {
+            assert_eq!(page_1_indexed, 2);
+            assert_eq!(name, "Void");
+            assert_eq!(author.as_deref(), Some("carol"));
+            assert!(custom_image.is_none());
+        }
+        other => panic!("expected a stamp, got {other:?}"),
+    }
+}
+
+// ------------------------------------------------------- undo through viewer
+
+#[test]
+fn edit_overlay_undo_and_redo() {
+    let mut v = viewer_with_pages(2);
+    assert!(!v.can_undo_edit());
+
+    let stamp = OverlayAnnotation::library_stamp(1, [0.0; 4], "Draft", None).unwrap();
+    v.edit_overlay("add draft stamp", |o| {
+        o.push_annotation(stamp);
+    });
+    assert_eq!(v.overlay().annotations().len(), 1);
+    assert!(v.can_undo_edit());
+
+    assert_eq!(v.undo_edit().as_deref(), Some("add draft stamp"));
+    assert!(v.overlay().annotations().is_empty());
+    assert!(v.can_redo_edit());
+
+    assert_eq!(v.redo_edit().as_deref(), Some("add draft stamp"));
+    assert_eq!(v.overlay().annotations().len(), 1);
+    assert!(!v.can_redo_edit());
+    assert!(v.undo_edit().is_some());
+    assert!(v.overlay().annotations().is_empty());
+}
+
+#[test]
+fn new_edit_discards_redo_steps() {
+    let mut v = viewer_with_pages(1);
+    v.edit_overlay("first", |o| {
+        o.add_comment(1, None, "a", "x", 1);
+    });
+    v.undo_edit();
+    assert!(v.can_redo_edit());
+    v.edit_overlay("second", |o| {
+        o.add_comment(1, None, "b", "x", 2);
+    });
+    assert!(!v.can_redo_edit());
+}
+
+#[test]
+fn undo_and_redo_keymap_actions_drive_the_stack() {
+    let mut v = viewer_with_pages(1);
+    assert!(!apply_action(&mut v, KeyAction::Undo), "nothing to undo yet");
+    v.edit_overlay("note", |o| {
+        o.add_comment(1, None, "a", "x", 1);
+    });
+    assert!(apply_action(&mut v, KeyAction::Undo));
+    assert!(v.overlay().annotations().is_empty());
+    assert!(apply_action(&mut v, KeyAction::Redo));
+    assert_eq!(v.overlay().annotations().len(), 1);
+    // Find is embedder-owned, so the viewer reports no state change.
+    assert!(!apply_action(&mut v, KeyAction::Find));
+}
+
+// ----------------------------------------------------- history and links
+
+#[test]
+fn history_back_and_forward_restore_pages() {
+    let mut v = viewer_with_pages(5);
+    assert_eq!(v.current_page(), 0);
+    v.navigate_to(2).unwrap();
+    v.navigate_to(4).unwrap();
+    assert_eq!(v.current_page(), 4);
+
+    assert!(v.history_back());
+    assert_eq!(v.current_page(), 2);
+    assert!(v.history_back());
+    assert_eq!(v.current_page(), 0);
+    assert!(!v.history_back(), "start of history");
+
+    assert!(v.history_forward());
+    assert_eq!(v.current_page(), 2);
+    assert!(v.history_forward());
+    assert_eq!(v.current_page(), 4);
+    assert!(!v.history_forward());
+}
+
+#[test]
+fn navigate_to_out_of_range_records_nothing() {
+    let mut v = viewer_with_pages(2);
+    assert!(v.navigate_to(9).is_err());
+    assert_eq!(v.current_page(), 0);
+    assert!(!v.can_history_back());
+}
+
+#[test]
+fn follow_link_navigates_internal_and_ignores_external() {
+    let mut v = viewer_with_pages(5);
+    // Link targets are 1-indexed.
+    assert!(v.follow_link(&LinkTarget::Internal(3)).unwrap());
+    assert_eq!(v.current_page(), 2);
+    assert!(v.can_history_back());
+
+    assert!(!v
+        .follow_link(&LinkTarget::External("https://example.com".into()))
+        .unwrap());
+    assert!(!v.follow_link(&LinkTarget::File("x.pdf".into())).unwrap());
+    assert_eq!(v.current_page(), 2, "external links do not move the viewer");
+}
+
+// ---------------------------------------------------- sign-request sidecar
+
+#[test]
+fn write_sign_request_creates_sidecar_next_to_pdf() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("phase11_sign");
+    std::fs::create_dir_all(&dir).unwrap();
+    let pdf = dir.join("contract.pdf");
+    std::fs::write(&pdf, fixtures::simple()).unwrap();
+
+    let expected = sign_request_sidecar_path(&pdf);
+    assert!(expected.to_string_lossy().ends_with("contract.pdf.sign-request.json"));
+
+    let written = write_sign_request(&pdf, 1, [72.0, 72.0, 240.0, 120.0], "signer@example.com", None)
+        .expect("write sign request");
+    assert_eq!(written, expected);
+    let json = std::fs::read_to_string(&written).expect("read sidecar");
+    assert!(json.contains("\"document_sha256\""));
+    assert!(json.contains("signer@example.com"));
+}

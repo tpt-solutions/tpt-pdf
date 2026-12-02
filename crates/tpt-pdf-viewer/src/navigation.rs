@@ -259,19 +259,21 @@ impl History {
         self.forward.clear();
     }
 
-    /// Go back one entry. Returns the entry to navigate to (or None
-    /// if at the beginning of history).
-    pub fn go_back(&mut self) -> Option<HistoryEntry> {
+    /// Go back one entry. `current` is where the user is now; it is kept on
+    /// the forward stack so [`History::go_forward`] can return to it.
+    /// Returns the entry to navigate to, or `None` at the start of history.
+    pub fn go_back(&mut self, current: HistoryEntry) -> Option<HistoryEntry> {
         let entry = self.back.pop_back()?;
-        self.forward.push_back(entry.clone());
+        self.forward.push_back(current);
         Some(entry)
     }
 
-    /// Go forward one entry. Returns the entry to navigate to (or None
-    /// if at the end of forward history).
-    pub fn go_forward(&mut self) -> Option<HistoryEntry> {
+    /// Go forward one entry. `current` is where the user is now; it is kept
+    /// on the back stack. Returns the entry to navigate to, or `None` at the
+    /// end of forward history.
+    pub fn go_forward(&mut self, current: HistoryEntry) -> Option<HistoryEntry> {
         let entry = self.forward.pop_back()?;
-        self.back.push_back(entry.clone());
+        self.back.push_back(current);
         Some(entry)
     }
 
@@ -380,10 +382,16 @@ mod tests {
             from: None,
         });
         assert!(h.can_go_back());
-        let back = h.go_back().unwrap();
+        // The user is on page 12 now. Back returns to page 10; forward
+        // returns to page 12, not to page 10 again.
+        let here = HistoryEntry {
+            page_1_indexed: 12,
+            from: None,
+        };
+        let back = h.go_back(here.clone()).unwrap();
         assert_eq!(back.page_1_indexed, 10);
-        let forward = h.go_forward().unwrap();
-        assert_eq!(forward.page_1_indexed, 10);
+        let forward = h.go_forward(back).unwrap();
+        assert_eq!(forward, here);
     }
 
     #[test]
@@ -397,7 +405,10 @@ mod tests {
             page_1_indexed: 5,
             from: None,
         });
-        let _ = h.go_back();
+        let _ = h.go_back(HistoryEntry {
+            page_1_indexed: 5,
+            from: None,
+        });
         assert!(h.can_go_forward());
         h.push(HistoryEntry {
             page_1_indexed: 12,

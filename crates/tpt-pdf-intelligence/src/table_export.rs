@@ -402,7 +402,7 @@ mod tests {
         let cursor = std::io::Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor).expect("zip opens");
         let names: Vec<String> = (0..archive.len())
-            .map(|i| archive.by_index(i).unwrap().name().to_string())
+            .map(|i| archive.by_index(i).unwrap().name().expect("entry name").to_string())
             .collect();
         assert!(names.contains(&"[Content_Types].xml".to_string()));
         assert!(names.contains(&"xl/workbook.xml".to_string()));

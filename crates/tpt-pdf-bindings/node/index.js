@@ -78,27 +78,34 @@ const BitmapStruct = koffi.struct('TptPdfBitmap', {
 // Function bindings
 // ---------------------------------------------------------------------------
 
-const tpt_pdf_version = lib.func('const uint8_t *tpt_pdf_version(void)');
-const tpt_pdf_last_error_message = lib.func('uint8_t *tpt_pdf_last_error_message(void)');
+const tpt_pdf_version = lib.func('const char *tpt_pdf_version(void)');
 
 const tpt_pdf_document_free = lib.func('void tpt_pdf_document_free(void *doc)');
 const tpt_pdf_builder_free = lib.func('void tpt_pdf_builder_free(void *builder)');
 const tpt_pdf_page_builder_free = lib.func('void tpt_pdf_page_builder_free(void *page)');
 const tpt_pdf_bitmap_free = lib.func('void tpt_pdf_bitmap_free(void *bitmap)');
-const tpt_pdf_string_free = lib.func('void tpt_pdf_string_free(uint8_t *ptr)');
+// `char *` (not uint8_t *) because koffi's 'str' type is char*. The same
+// pointer is passed to the Rust side, so the ABI is unchanged.
+const tpt_pdf_string_free = lib.func('void tpt_pdf_string_free(char *ptr)');
+// Owned C strings: koffi converts the returned pointer to a JS string and
+// calls tpt_pdf_string_free on it. Decoding with koffi.decode(ptr, 'string')
+// crashes on these pointers, so do not use it.
+const TptOwnedStr = koffi.disposable('TptOwnedStr', 'str', tpt_pdf_string_free);
+const tpt_pdf_last_error_message = lib.func('TptOwnedStr tpt_pdf_last_error_message(void)');
 const tpt_pdf_buffer_free = lib.func('void tpt_pdf_buffer_free(uint8_t *ptr, size_t len)');
 
 const tpt_pdf_document_load = lib.func('void *tpt_pdf_document_load(const uint8_t *data, size_t len)');
 const tpt_pdf_document_load_from_file = lib.func('void *tpt_pdf_document_load_from_file(const char *path)');
-const tpt_pdf_document_save = lib.func('uint8_t *tpt_pdf_document_save(void *doc, size_t *out_len)');
+// `_Out_` makes koffi write the length back into the JS array passed below.
+const tpt_pdf_document_save = lib.func('uint8_t *tpt_pdf_document_save(void *doc, _Out_ size_t *out_len)');
 const tpt_pdf_document_save_to_file = lib.func('int32_t tpt_pdf_document_save_to_file(void *doc, const char *path)');
 const tpt_pdf_document_page_count = lib.func('int64_t tpt_pdf_document_page_count(void *doc)');
 const tpt_pdf_document_page_media_box = lib.func('TptPdfRect tpt_pdf_document_page_media_box(void *doc, size_t page_number)');
 
-const tpt_pdf_document_to_markdown = lib.func('uint8_t *tpt_pdf_document_to_markdown(void *doc)');
-const tpt_pdf_document_to_html = lib.func('uint8_t *tpt_pdf_document_to_html(void *doc)');
-const tpt_pdf_document_to_json = lib.func('uint8_t *tpt_pdf_document_to_json(void *doc)');
-const tpt_pdf_document_extract_page_text = lib.func('uint8_t *tpt_pdf_document_extract_page_text(void *doc, size_t page_number)');
+const tpt_pdf_document_to_markdown = lib.func('TptOwnedStr tpt_pdf_document_to_markdown(void *doc)');
+const tpt_pdf_document_to_html = lib.func('TptOwnedStr tpt_pdf_document_to_html(void *doc)');
+const tpt_pdf_document_to_json = lib.func('TptOwnedStr tpt_pdf_document_to_json(void *doc)');
+const tpt_pdf_document_extract_page_text = lib.func('TptOwnedStr tpt_pdf_document_extract_page_text(void *doc, size_t page_number)');
 
 const tpt_pdf_document_render_page_bitmap = lib.func('void *tpt_pdf_document_render_page_bitmap(void *doc, size_t page_number, double dpi)');
 
@@ -119,13 +126,7 @@ const tpt_pdf_page_builder_add_line = lib.func('int32_t tpt_pdf_page_builder_add
 // ---------------------------------------------------------------------------
 
 function takeLastError() {
-  const ptr = tpt_pdf_last_error_message();
-  if (!ptr) return '';
-  try {
-    return koffi.decode(ptr, 'string');
-  } finally {
-    tpt_pdf_string_free(ptr);
-  }
+  return tpt_pdf_last_error_message() || '';
 }
 
 function check(rc) {
@@ -155,43 +156,31 @@ class Document {
   }
 
   extractPageText(pageNumber1Indexed) {
-    const ptr = tpt_pdf_document_extract_page_text(this._handle, pageNumber1Indexed);
-    if (!ptr) throw new Error('tpt-pdf: ' + takeLastError());
-    try {
-      return koffi.decode(ptr, 'string');
-    } finally {
-      tpt_pdf_string_free(ptr);
-    }
+    const text = tpt_pdf_document_extract_page_text(this._handle, pageNumber1Indexed);
+    // NULL means failure; an empty string is a valid result.
+    if (text === null) throw new Error('tpt-pdf: ' + takeLastError());
+    return text;
   }
 
   toMarkdown() {
-    const ptr = tpt_pdf_document_to_markdown(this._handle);
-    if (!ptr) throw new Error('tpt-pdf: ' + takeLastError());
-    try {
-      return koffi.decode(ptr, 'string');
-    } finally {
-      tpt_pdf_string_free(ptr);
-    }
+    const text = tpt_pdf_document_to_markdown(this._handle);
+    // NULL means failure; an empty string is a valid result.
+    if (text === null) throw new Error('tpt-pdf: ' + takeLastError());
+    return text;
   }
 
   toHtml() {
-    const ptr = tpt_pdf_document_to_html(this._handle);
-    if (!ptr) throw new Error('tpt-pdf: ' + takeLastError());
-    try {
-      return koffi.decode(ptr, 'string');
-    } finally {
-      tpt_pdf_string_free(ptr);
-    }
+    const text = tpt_pdf_document_to_html(this._handle);
+    // NULL means failure; an empty string is a valid result.
+    if (text === null) throw new Error('tpt-pdf: ' + takeLastError());
+    return text;
   }
 
   toJson() {
-    const ptr = tpt_pdf_document_to_json(this._handle);
-    if (!ptr) throw new Error('tpt-pdf: ' + takeLastError());
-    try {
-      return koffi.decode(ptr, 'string');
-    } finally {
-      tpt_pdf_string_free(ptr);
-    }
+    const text = tpt_pdf_document_to_json(this._handle);
+    // NULL means failure; an empty string is a valid result.
+    if (text === null) throw new Error('tpt-pdf: ' + takeLastError());
+    return text;
   }
 
   renderPage(pageNumber1Indexed, dpi = 96.0) {
@@ -344,7 +333,7 @@ module.exports = {
   PageBuilder,
   DocumentBuilder,
   version() {
-    return koffi.decode(tpt_pdf_version(), 'string');
+    return tpt_pdf_version();
   },
   Error: class TptPdfError extends Error {
     constructor(message) {

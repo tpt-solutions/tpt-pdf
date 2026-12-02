@@ -740,6 +740,30 @@ pub fn make_sign_request(
         .map_err(|e| PdfError::Parse(format!("sign-request json: {e}")))
 }
 
+/// Path of the sidecar written next to `pdf`: `foo.pdf` becomes
+/// `foo.pdf.sign-request.json`.
+pub fn sign_request_sidecar_path(pdf: &Path) -> PathBuf {
+    let mut name = pdf.as_os_str().to_os_string();
+    name.push(".sign-request.json");
+    PathBuf::from(name)
+}
+
+/// Build the sign request with [`make_sign_request`] and write it to
+/// [`sign_request_sidecar_path`]. Returns the path written. The PDF itself
+/// is not modified.
+pub fn write_sign_request(
+    path: &Path,
+    page_1_indexed: usize,
+    rect: [f64; 4],
+    signer: impl Into<String>,
+    reason: Option<String>,
+) -> PdfResult<PathBuf> {
+    let json = make_sign_request(path, page_1_indexed, rect, signer, reason)?;
+    let out = sign_request_sidecar_path(path);
+    std::fs::write(&out, json).map_err(PdfError::Io)?;
+    Ok(out)
+}
+
 // =====================================================================
 // Reflow / immersive reading view
 // =====================================================================

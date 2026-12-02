@@ -65,7 +65,8 @@ pub use pages::{
     Rotation,
 };
 pub use redact::{
-    commit as commit_redactions, coverage_report, CoverageReport, PageRedactions, RedactRect,
+    commit as commit_redactions, commit_report as commit_redactions_report, coverage_report,
+    CommitReport, CoverageReport, PageRedactions, RedactRect,
 };
 pub use xref::{
     find_xref_offset, parse_trailer_dict, parse_xref, ParsedTrailer, XrefEntry, XrefSection,

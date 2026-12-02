@@ -67,7 +67,25 @@ fn write_one(doc: &mut PdfDocument, a: &OverlayAnnotation) -> PdfResult<()> {
     // Build the annotation first and add it to the document at a
     // low object id (lopdf's add_object picks a sequential id, which
     // is what the xref stream actually indexes).
-    let annot = build_annot(a);
+    let mut annot = build_annot(a);
+    if let OverlayAnnotation::Highlight {
+        rect,
+        color_rgb,
+        opacity,
+        ..
+    } = a
+    {
+        // Blend mode lives in the appearance stream's ExtGState, so the
+        // highlight needs an /AP /N form XObject to multiply over the page.
+        let ap_id = inner.add_object(Object::Stream(highlight_appearance(
+            *rect,
+            *color_rgb,
+            *opacity,
+        )));
+        let mut ap = Dictionary::new();
+        ap.set("N", Object::Reference(ap_id));
+        annot.set("AP", Object::Dictionary(ap));
+    }
     let annot_id = inner.add_object(Object::Dictionary(annot));
     // Then update the page dict with the new /Annots entry.
     let mut page_dict = match inner.objects.get(&page_id) {
@@ -200,6 +218,45 @@ fn build_annot(a: &OverlayAnnotation) -> Dictionary {
         }
     }
     d
+}
+
+/// Appearance stream for a highlight: the rect filled in `color` with
+/// `/BM /Multiply` and the given constant alpha (`/CA` stroke, `/ca` fill).
+fn highlight_appearance(rect: [f64; 4], color: [f32; 3], opacity: f32) -> lopdf::Stream {
+    let (x1, x2) = (rect[0].min(rect[2]), rect[0].max(rect[2]));
+    let (y1, y2) = (rect[1].min(rect[3]), rect[1].max(rect[3]));
+    let (w, h) = (x2 - x1, y2 - y1);
+    let alpha = f64::from(opacity.clamp(0.0, 1.0));
+
+    let mut gs = Dictionary::new();
+    gs.set("Type", Object::Name(b"ExtGState".to_vec()));
+    gs.set("BM", Object::Name(b"Multiply".to_vec()));
+    gs.set("CA", Object::Real(alpha as f32));
+    gs.set("ca", Object::Real(alpha as f32));
+    let mut ext = Dictionary::new();
+    ext.set("GS", Object::Dictionary(gs));
+    let mut resources = Dictionary::new();
+    resources.set("ExtGState", Object::Dictionary(ext));
+
+    let mut dict = Dictionary::new();
+    dict.set("Type", Object::Name(b"XObject".to_vec()));
+    dict.set("Subtype", Object::Name(b"Form".to_vec()));
+    dict.set(
+        "BBox",
+        Object::Array(vec![
+            Object::Real(x1 as f32),
+            Object::Real(y1 as f32),
+            Object::Real(x2 as f32),
+            Object::Real(y2 as f32),
+        ]),
+    );
+    dict.set("Resources", Object::Dictionary(resources));
+
+    let [r, g, b] = color;
+    let content = format!(
+        "q /GS gs {r:.4} {g:.4} {b:.4} rg {x1:.4} {y1:.4} {w:.4} {h:.4} re f Q"
+    );
+    lopdf::Stream::new(dict, content.into_bytes())
 }
 
 fn color_to_array(c: [f32; 3]) -> Object {
@@ -343,6 +400,34 @@ mod tests {
             }
         });
         assert!(has_annot, "Highlight annotation not written");
+
+        // The highlight's appearance stream must multiply over the page.
+        let ap_stream = inner.objects.values().find_map(|o| match o {
+            lopdf::Object::Dictionary(d)
+                if matches!(d.get(b"Subtype"), Ok(lopdf::Object::Name(n)) if n == b"Highlight") =>
+            {
+                let ap = d.get(b"AP").ok()?.as_dict().ok()?;
+                let n_ref = ap.get(b"N").ok()?.as_reference().ok()?;
+                match inner.get_object(n_ref).ok()? {
+                    lopdf::Object::Stream(s) => Some(s.clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        });
+        let ap_stream = ap_stream.expect("highlight has an /AP /N stream");
+        let gs = ap_stream
+            .dict
+            .get(b"Resources")
+            .and_then(|r| r.as_dict())
+            .and_then(|r| r.get(b"ExtGState"))
+            .and_then(|e| e.as_dict())
+            .and_then(|e| e.get(b"GS"))
+            .and_then(|g| g.as_dict())
+            .expect("ExtGState GS");
+        assert_eq!(gs.get(b"BM").unwrap().as_name().unwrap(), b"Multiply");
+        assert_eq!(gs.get(b"CA").unwrap().as_float().unwrap(), 0.5);
+        assert!(String::from_utf8_lossy(&ap_stream.content).contains("/GS gs"));
     }
 
     #[test]

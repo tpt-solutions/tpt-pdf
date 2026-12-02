@@ -10,33 +10,35 @@
 //! * Ring (square with a square hole): area `outer^2 - inner^2`, perimeter
 //!   `4 outer + 4 inner`.
 //! * Circle of radius `r`, drawn as four cubic arcs and flattened with
-//!   `CURVE_CHORDS = 32` chords per arc, so `n = 4 * 32 = 128` chords in
-//!   total. The flattened polygon's area and perimeter are compared with the
-//!   regular `n`-gon inscribed in radius `r`:
-//!   area      = 0.5 * n * r^2 * sin(2 pi / n)
-//!   perimeter = n * 2 r * sin(pi / n)
+//!   `CURVE_CHORDS = 32` chords per arc. The flattened region's area and
+//!   perimeter are compared with the exact circle: area `pi r^2`, perimeter
+//!   `2 pi r`. Measured relative error for `r = 50` (the circle in `SHAPES`):
+//!   area -1.22e-4, perimeter +3.98e-5, both inside the 1e-3 budget, so the
+//!   chord count is unchanged.
+//!
+//! Crossing subpaths (two overlapping squares in one fill) and self-crossing
+//! subpaths (a bow-tie ring) are not measured: the click returns
+//! `GeometryClick::Unsupported`. Touching contacts (a shared corner, a vertex
+//! on another edge) are not crossings and still measure (see the `measurement`
+//! module docs).
 
 use lopdf::{Dictionary, Document, Object, Stream as LoStream};
 use tpt_pdf_core::PdfDocument;
 use tpt_pdf_render::PageRenderer;
 use tpt_pdf_viewer::{
     measurement::{AutoSnapper, SnapHit},
-    Calibration, GeometryClick, Measurement, MeasurementController, MeasurementKind, Unit,
+    Calibration, GeometryClick, Measurement, MeasurementController, MeasurementDraft,
+    MeasurementKind, Unit,
 };
 
-/// Chords per cubic segment in `tpt_pdf_viewer::measurement`.
-const CHORDS_PER_ARC: usize = 32;
-
-/// Area of a regular `n`-gon inscribed in a circle of radius `r`.
-fn ngon_area(n: usize, r: f64) -> f64 {
-    let n = n as f64;
-    0.5 * n * r * r * (2.0 * std::f64::consts::PI / n).sin()
+/// Exact area of a circle of radius `r`.
+fn circle_area(r: f64) -> f64 {
+    std::f64::consts::PI * r * r
 }
 
-/// Perimeter of a regular `n`-gon inscribed in a circle of radius `r`.
-fn ngon_perimeter(n: usize, r: f64) -> f64 {
-    let n = n as f64;
-    n * 2.0 * r * (std::f64::consts::PI / n).sin()
+/// Exact perimeter of a circle of radius `r`.
+fn circle_perimeter(r: f64) -> f64 {
+    2.0 * std::f64::consts::PI * r
 }
 
 /// Filled rectangle 300 x 150 pt at (100, 200), then a filled circle of
@@ -157,23 +159,60 @@ fn click_on_curved_circle_is_flattened_and_marked_approximate() {
         panic!("expected a closed-path capture");
     };
     assert!(reading.approximate);
-    // Four arcs x CHORDS_PER_ARC chords = 128-gon. Measured error against
-    // the formula: area 2.8e-4, perimeter 1.4e-4 (relative).
-    let n = 4 * CHORDS_PER_ARC;
-    let area = ngon_area(n, 50.0);
-    let perimeter = ngon_perimeter(n, 50.0);
+    // Four arcs x 32 chords = 128 chords. Measured relative error against the
+    // exact circle (pi r^2, 2 pi r) with r = 50: area -1.22e-4, perimeter
+    // +3.98e-5. Both are inside the 1e-3 budget, so no adaptive subdivision.
+    let area = circle_area(50.0);
+    let perimeter = circle_perimeter(50.0);
+    let area_err = reading.area_points_sq / area - 1.0;
+    let perimeter_err = reading.perimeter_points / perimeter - 1.0;
+    assert!(area_err.abs() < 1e-3, "area {} vs {}", reading.area_points_sq, area);
     assert!(
-        (reading.area_points_sq / area - 1.0).abs() < 1e-3,
-        "area {} vs {}",
-        reading.area_points_sq,
-        area
-    );
-    assert!(
-        (reading.perimeter_points / perimeter - 1.0).abs() < 1e-3,
+        perimeter_err.abs() < 1e-3,
         "perimeter {} vs {}",
         reading.perimeter_points,
         perimeter
     );
+}
+
+#[test]
+fn overlapping_squares_are_unsupported_and_commit_nothing() {
+    // Squares 100..200 and 150..250 overlap in a 50 x 50 corner.
+    let geom = page_geometry("100 100 100 100 re 150 150 100 100 re f");
+    let mut c = MeasurementController::with_kind(MeasurementKind::Area);
+    // Inside the first square only, and inside the overlap.
+    for point in [[125.0, 125.0], [175.0, 175.0]] {
+        assert_eq!(
+            c.click_geometry(1, point, &geom, 2.0),
+            GeometryClick::Unsupported {
+                reason: "crossing subpaths"
+            }
+        );
+    }
+    assert!(c.set().measurements().is_empty(), "nothing is committed");
+    assert!(matches!(c.draft(), MeasurementDraft::None), "no draft is started");
+}
+
+#[test]
+fn square_with_inner_nested_square_is_still_measured() {
+    // Inner square strictly inside the outer one, same winding under nonzero.
+    let geom = page_geometry(RING_NONZERO_SAME_WINDING);
+    let mut c = MeasurementController::with_kind(MeasurementKind::Area);
+    let GeometryClick::ClosedPath(reading) = c.click_geometry(1, [120.0, 120.0], &geom, 2.0) else {
+        panic!("nested subpath must still be measured");
+    };
+    assert!((reading.area_points_sq - 40_000.0).abs() < 1e-6);
+    assert!((reading.perimeter_points - 800.0).abs() < 1e-6);
+}
+
+#[test]
+fn disjoint_squares_are_still_measured() {
+    let geom = page_geometry(TWO_SQUARES);
+    let mut c = MeasurementController::with_kind(MeasurementKind::Area);
+    assert!(matches!(
+        c.click_geometry(1, [125.0, 125.0], &geom, 2.0),
+        GeometryClick::ClosedPath(_)
+    ));
 }
 
 #[test]
@@ -327,4 +366,52 @@ fn two_disjoint_squares_report_only_the_clicked_one() {
     assert!((second.area_points_sq - 6_400.0).abs() < 1e-6);
     assert!((second.perimeter_points - 320.0).abs() < 1e-6);
     assert_eq!(c.set().measurements().len(), 2);
+}
+
+#[test]
+fn bow_tie_subpath_is_unsupported_and_commits_nothing() {
+    // One subpath whose edges cross at (150, 150). Click inside the right lobe.
+    let geom = page_geometry("100 100 m 200 200 l 200 100 l 100 200 l h f");
+    let mut c = MeasurementController::with_kind(MeasurementKind::Area);
+    assert_eq!(
+        c.click_geometry(1, [190.0, 150.0], &geom, 2.0),
+        GeometryClick::Unsupported {
+            reason: "self-intersecting subpath"
+        }
+    );
+    assert!(c.set().measurements().is_empty(), "nothing is committed");
+}
+
+#[test]
+fn squares_sharing_one_corner_are_still_measured() {
+    // Squares 100..200 and 200..300 meet only at the corner (200, 200).
+    let geom = page_geometry("100 100 100 100 re 200 200 100 100 re f");
+    let mut c = MeasurementController::with_kind(MeasurementKind::Area);
+    let GeometryClick::ClosedPath(reading) = c.click_geometry(1, [150.0, 150.0], &geom, 2.0) else {
+        panic!("a shared corner is touching, not crossing");
+    };
+    assert!((reading.area_points_sq - 10_000.0).abs() < 1e-6);
+    assert!((reading.perimeter_points - 400.0).abs() < 1e-6);
+}
+
+#[test]
+fn triangle_vertex_touching_square_edge_is_still_measured() {
+    // Triangle apex (150, 200) lies on the square's top edge at one point.
+    let geom = page_geometry("100 100 100 100 re 150 200 m 180 250 l 120 250 l h f");
+    let mut c = MeasurementController::with_kind(MeasurementKind::Area);
+    let GeometryClick::ClosedPath(reading) = c.click_geometry(1, [150.0, 150.0], &geom, 2.0) else {
+        panic!("a vertex touching an edge at one point is not crossing");
+    };
+    assert!((reading.area_points_sq - 10_000.0).abs() < 1e-6);
+}
+
+#[test]
+fn convex_polygon_reports_exact_shoelace_area() {
+    // Vertices (0,0), (100,0), (120,60), (30,80): shoelace 13800 / 2 = 6900.
+    let geom = page_geometry("0 0 m 100 0 l 120 60 l 30 80 l h f");
+    let mut c = MeasurementController::with_kind(MeasurementKind::Area);
+    let GeometryClick::ClosedPath(reading) = c.click_geometry(1, [50.0, 30.0], &geom, 2.0) else {
+        panic!("convex polygon must be measured");
+    };
+    assert!((reading.area_points_sq - 6_900.0).abs() < 1e-6);
 }
