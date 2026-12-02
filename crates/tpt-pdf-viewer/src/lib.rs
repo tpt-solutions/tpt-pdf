@@ -30,6 +30,7 @@ pub mod persist;
 pub mod render_pipeline;
 pub mod search;
 pub mod shell;
+pub mod table_overlay;
 
 pub mod mcp;
 
@@ -82,6 +83,7 @@ pub use render_pipeline::{
     RenderRequest, RenderedBitmap, RenderedPage, TileGrid, TileSpec,
 };
 pub use search::{search, search_page, SearchController, SearchHit, SearchSession};
+pub use table_overlay::{draw_table_grid, table_grid_preview, GRID_RGBA};
 pub use shell::{
     apply_action, classify_drop, decode_file_uri, default_keymap, looks_like_pdf,
     open_dropped_path, open_dropped_paths, DarkMode, DropKind, KeyAction, RecentFiles, Tab,

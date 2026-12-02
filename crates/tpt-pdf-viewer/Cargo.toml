@@ -33,7 +33,7 @@ tpt-pdf-intelligence = { path = "../tpt-pdf-intelligence", version = "0.1.0" }
 tpt-pdf-generation = { path = "../tpt-pdf-generation", version = "0.1.0" }
 thiserror = "1"
 serde = { version = "1", features = ["derive"] }
-lopdf = "0.33"
+lopdf = { version = "0.38", default-features = false, features = ["rayon", "jiff"] }
 regex = "1"
 flate2 = "1"
 sha2 = "0.10"

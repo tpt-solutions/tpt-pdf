@@ -18,3 +18,9 @@ repository = "https://github.com/TPT-Solutions/tpt-pdf"
 rust-version = "1.92"
 
 [workspace.dependencies]
+
+# Local copy of lopdf 0.38 with one patch to the encrypted loader (see
+# third_party/lopdf/src/reader.rs, "tpt-pdf patch"). Needed so that files with a
+# non-empty user password load. Remove once upstream loads such files.
+[patch.crates-io]
+lopdf = { path = "third_party/lopdf" }

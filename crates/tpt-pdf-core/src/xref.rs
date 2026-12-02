@@ -96,7 +96,13 @@ pub fn parse_xref_text(text: &str) -> PdfResult<XrefTable> {
                 .parse()
                 .map_err(|e| crate::PdfError::Parse(format!("invalid entry count: {}", e)))?;
 
-            let mut entries = Vec::with_capacity(entry_count as usize);
+            // The count comes from untrusted bytes, so it must not size the
+            // allocation directly: a fuzzer found a 31-byte input asking for a
+            // 5 GB buffer. Each entry takes at least two bytes of input, so the
+            // remaining input bounds the capacity; a count larger than the input
+            // fails in the loop below.
+            let remaining = text.len().saturating_sub(header_end + 1);
+            let mut entries = Vec::with_capacity((entry_count as usize).min(remaining / 2));
             let mut entry_pos = header_end + 1;
             for _ in 0..entry_count {
                 let line_end = text[entry_pos..]
@@ -138,12 +144,15 @@ fn find_xref_keyword(text: &str) -> Option<usize> {
 }
 
 fn parse_xref_entry(line: &str) -> Option<XrefEntry> {
-    if line.len() < 18 {
+    // Fixed-width fields are read from bytes: a non-ASCII character can put a
+    // field boundary inside it, and slicing the str there would panic.
+    let bytes = line.as_bytes();
+    if bytes.len() < 18 {
         return None;
     }
-    let offset_str = &line[0..10];
-    let gen_str = &line[11..15];
-    let flag = line.as_bytes().get(17).copied()?;
+    let offset_str = std::str::from_utf8(&bytes[0..10]).ok()?;
+    let gen_str = std::str::from_utf8(&bytes[11..15]).ok()?;
+    let flag = bytes[17];
     let offset: u64 = offset_str.trim().parse().ok()?;
     let generation: u16 = gen_str.trim().parse().ok()?;
     let in_use = flag == b'n';
@@ -377,5 +386,20 @@ trailer\n<< /Size 2 /Prev 0 >>\n";
             Some(b"4".as_slice())
         );
         assert!(trailer.dict.contains_key("Root"));
+    }
+
+    #[test]
+    fn huge_entry_count_is_rejected_without_a_large_allocation() {
+        // Regression input: the fuzzer artifact whose header claimed billions
+        // of entries (about 5 GB allocation) with one byte of data behind it.
+        let input: &[u8] = b"\x00\x00\x00\x00\x78\x72\x65\x66\x0d\x33\x33\x0d\x33\x33\x33\x33\x33\x33\x33\x33\x33\x0d\x36\x36\x04\x2d\x00\x34\x03\x37\x0a";
+        assert!(parse_xref(input).is_err());
+        assert!(parse_xref_text("xref\n0 3333333333\n0000000000 65535 f\n").is_err());
+    }
+
+    #[test]
+    fn non_ascii_entry_line_is_rejected_without_panicking() {
+        // Fuzzer finding: a multi-byte character straddles the offset field.
+        assert!(parse_xref_text("xref\n0 1\n123456789\u{14B}0000 0 n\n").is_err());
     }
 }

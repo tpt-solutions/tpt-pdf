@@ -31,7 +31,7 @@ use crate::extras::UndoStack;
 use crate::navigation::{History, HistoryEntry, LinkTarget};
 use crate::measurement::{MeasurementController, MeasurementKind};
 use crate::ocr::{self, OcrEngine, OcrError, OcrPageResult};
-use crate::render_pipeline::{JobPriority, RenderConfig, RenderPool, RenderedPage};
+use crate::render_pipeline::{JobPriority, Prefetcher, RenderConfig, RenderPool, RenderedPage};
 
 /// Display mode for the viewer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,6 +203,7 @@ pub struct PdfViewer {
     overlay: EditingOverlay,
     undo: UndoStack,
     history: History,
+    prefetcher: Prefetcher,
     presentation: PresentationMode,
     measurement: MeasurementController,
     ocr_engine: Arc<dyn OcrEngine>,
@@ -237,6 +238,7 @@ impl PdfViewer {
             overlay: EditingOverlay::new(),
             undo: UndoStack::new(UNDO_HISTORY_LIMIT),
             history: History::default(),
+            prefetcher: Prefetcher::new(),
             presentation,
             measurement: MeasurementController::new(),
             ocr_engine: ocr::default_ocr_engine(),
@@ -491,6 +493,34 @@ impl PdfViewer {
         };
         let (w, h) = page_pixel_size(&page, self.viewport.zoom, self.target);
         (w.max(1), h.max(1))
+    }
+
+    /// Queue background renders for the pages around the current page, at the
+    /// current DPI, up to `budget` pages (the current page is excluded; it is
+    /// rendered by [`PdfViewer::render_current`]). Pages already cached are
+    /// skipped. Returns the number of jobs queued.
+    pub fn prefetch_neighbours(&mut self, budget: usize) -> usize {
+        let dpi = self.effective_dpi() as f64;
+        let focus = self.current_page + 1;
+        self.prefetcher.update_focus(focus);
+        let candidates = self
+            .prefetcher
+            .suggested_pages(focus, self.page_count(), budget.saturating_add(1));
+        let mut queued = 0;
+        for page in candidates.into_iter().filter(|p| *p != focus).take(budget) {
+            if self.pool.cached_page(page, dpi).is_some() {
+                continue;
+            }
+            self.pool.submit_page(page, dpi, JobPriority::Prefetch);
+            queued += 1;
+        }
+        queued
+    }
+
+    /// Whether `page_1_indexed` is in the render cache at the current DPI.
+    pub fn is_page_cached(&self, page_1_indexed: usize) -> bool {
+        let dpi = self.effective_dpi() as f64;
+        self.pool.cached_page(page_1_indexed, dpi).is_some()
     }
 
     /// Render the current page using the background render pool and
