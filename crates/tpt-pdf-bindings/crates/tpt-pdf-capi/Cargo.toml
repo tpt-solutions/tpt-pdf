@@ -22,7 +22,7 @@ tpt-pdf-core = { path = "../../../tpt-pdf-core", version = "0.1.0" }
 tpt-pdf-intelligence = { path = "../../../tpt-pdf-intelligence", version = "0.1.0" }
 tpt-pdf-render = { path = "../../../tpt-pdf-render", version = "0.1.0" }
 tpt-pdf-generation = { path = "../../../tpt-pdf-generation", version = "0.1.0" }
-lopdf = "0.33"
+lopdf = { version = "0.38", default-features = false, features = ["rayon", "jiff"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 # cbindgen is not a crate dependency: build.rs invokes the `cbindgen` binary

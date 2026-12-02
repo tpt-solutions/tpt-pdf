@@ -163,10 +163,31 @@ impl PdfDocument {
                 .into_iter()
                 .map(|(k, v)| {
                     let obj = lopdf_object_to_pdf_object(v.clone());
-                    (String::from_utf8_lossy(k).into_owned(), obj)
+                    (String::from_utf8_lossy(&k).into_owned(), obj)
                 })
                 .collect(),
         );
+        // Encrypted files: the catalog and page tree can live in encrypted
+        // objects or object streams that cannot be read before decryption.
+        // They are read by `rebuild_structure`, which `decrypt_document` calls
+        // once the objects are decrypted.
+        if doc.trailer.get(b"Encrypt").is_ok() {
+            return Ok(Self {
+                version,
+                trailer,
+                pages: Vec::new(),
+                catalog: Catalog {
+                    pages: crate::object::PagesRef {
+                        object_number: 0,
+                        offset: 0,
+                    },
+                    version: None,
+                    extensions: Dictionary(Default::default()),
+                    inner_catalog: None,
+                },
+                inner: Some(doc),
+            });
+        }
         let pages = extract_page_refs(&doc)?;
         let catalog = extract_catalog(&doc)?;
         Ok(Self {
@@ -176,6 +197,18 @@ impl PdfDocument {
             catalog,
             inner: Some(doc),
         })
+    }
+
+    /// Re-read the page tree and catalog from the underlying document. Used
+    /// after decryption, when those objects first become readable.
+    pub(crate) fn rebuild_structure(&mut self) -> PdfResult<()> {
+        let inner = self
+            .inner
+            .as_ref()
+            .ok_or_else(|| crate::PdfError::Parse("No inner document".into()))?;
+        self.pages = extract_page_refs(inner)?;
+        self.catalog = extract_catalog(inner)?;
+        Ok(())
     }
 }
 
@@ -200,7 +233,7 @@ impl Page {
                     lopdf::Object::Stream(stream) => {
                         let dict = stream
                             .dict
-                            .into_iter()
+                            .iter()
                             .map(|(k, v)| {
                                 (
                                     String::from_utf8_lossy(k).into_owned(),
@@ -464,7 +497,7 @@ fn lopdf_object_to_pdf_object(obj: lopdf::Object) -> PdfObject {
             let mut map = std::collections::HashMap::new();
             for (k, v) in dict.into_iter() {
                 map.insert(
-                    String::from_utf8_lossy(k).into_owned(),
+                    String::from_utf8_lossy(&k).into_owned(),
                     lopdf_object_to_pdf_object(v.clone()),
                 );
             }

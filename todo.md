@@ -232,7 +232,7 @@ Crates: `tpt-pdf-core`, `tpt-pdf-intelligence`, `tpt-pdf-render`, `tpt-pdf-gener
 
 ## Ongoing / Release
 
-- [x] Continuous `cargo deny check licenses` compliance — `cargo deny check` (licenses + bans + advisories + sources) wired into `.github/workflows/ci.yml`; passing locally; three transitive advisories (`RUSTSEC-2026-0187` lopdf DoS, `RUSTSEC-2024-0436` paste, `RUSTSEC-2026-0192` ttf-parser) ignored with rationale documented in `deny.toml`; loader has a cheap pre-flight depth-cap as a mitigation for the lopdf one. **Update 2026-12-03:** `zip` (now 9.x), `p256`/`ecdsa` (0.14/0.17), `signature` 3 and `pkcs8` 0.11 are upgraded, which clears RUSTSEC-2026-0367, -0368, -0369, -0387, -0429, -0545 and -0548; the yanked `pin-project-lite` is updated. `chrono` (RUSTSEC-2026-0543, via lopdf 0.33) is ignored with rationale in `deny.toml`. `cargo deny check` passes.
+- [x] Continuous `cargo deny check licenses` compliance — `cargo deny check` (licenses + bans + advisories + sources) wired into `.github/workflows/ci.yml`; passing locally; three transitive advisories (`RUSTSEC-2026-0187` lopdf DoS, `RUSTSEC-2024-0436` paste, `RUSTSEC-2026-0192` ttf-parser) ignored with rationale documented in `deny.toml`; loader has a cheap pre-flight depth-cap as a mitigation for the lopdf one. **Update 2026-12-03:** `zip` (now 9.x), `p256`/`ecdsa` (0.14/0.17), `signature` 3 and `pkcs8` 0.11 are upgraded, which clears RUSTSEC-2026-0367, -0368, -0369, -0387, -0429, -0545 and -0548; the yanked `pin-project-lite` is updated. `chrono` (RUSTSEC-2026-0543) was pulled in by lopdf 0.33; the lopdf 0.38 upgrade removed it. `cargo deny check` passes.
 - [ ] Track success metrics:
   - [ ] 100% pass rate on PDF specification test suites
   - [~] Render a 100-page PDF in < 2 seconds on modern hardware — measured 0.19 s at 96 DPI on this machine (`cargo run --release -p tpt-pdf-viewer --example render_100_pages`). The fixture is simple generated text, so real-world pages are not measured yet
@@ -307,7 +307,7 @@ Source: project review. Workspace builds clean; `cargo test --workspace` passes 
 ### Known issues from Phase 11 work (not on the list above)
 
 - [x] Fuzzing (2026-12-03): `xref` entry-count allocation (about 5 GB from a 31-byte input) and a panic from slicing a non-ASCII entry line were fixed with regression tests in `xref.rs`.
-- [ ] lopdf upgrade blocked: lopdf 0.38 was tried and reverted. It cannot open password-protected PDFs, because it only parses objects when the empty password authenticates, so the encryption fixtures (user password) fail to load. Keep lopdf 0.33 until upstream fixes this. This also blocks the `chrono` and `RUSTSEC-2026-0187` items.
+- [x] lopdf 0.38 upgrade: done with a vendored copy in `third_party/lopdf` and a `[patch.crates-io]` entry. The one patch keeps raw objects when the empty password fails, so `decrypt_document` can decrypt them with the user password. All 7 encryption fixtures pass, `chrono` is no longer in the tree, and `cargo deny` passes without the chrono ignore. Remove the patch once upstream loads password-protected files.
 
 - [x] Resolved: `parse_content_stream` now takes bytes (non-UTF-8 no longer fails the page), literal strings support octal escapes, and the render crate's `sanitize_text` workaround is removed
 - `tpt-pdf-viewer` `eyedropper.rs` doc comment refers to `tpt_pdf_render::color::rgb_to_cmyk`, which now exists (cosmetic)

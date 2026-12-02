@@ -135,12 +135,33 @@ pub fn decrypt_document(doc: &mut crate::PdfDocument, password: &str) -> crate::
         aesv3_file_key_for_password(password, &params)?
     };
 
-    decrypt_objects(
-        doc.inner.as_mut().expect("inner checked above"),
-        encrypt_ref,
-        &file_key,
-        &params,
-    )
+    let inner = doc.inner.as_mut().expect("inner checked above");
+    decrypt_objects(inner, encrypt_ref, &file_key, &params)?;
+    // lopdf does not expand object streams in encrypted files (their contents
+    // were unreadable at load time), so the objects they hold, including the
+    // catalog and page tree in many files, are expanded here.
+    expand_object_streams(inner);
+    doc.rebuild_structure()
+}
+
+/// Add every object held in a decrypted object stream to the document. An
+/// object already present under the same id is kept.
+fn expand_object_streams(inner: &mut lopdf::Document) {
+    let mut members = Vec::new();
+    for object in inner.objects.values_mut() {
+        let Ok(stream) = object.as_stream_mut() else {
+            continue;
+        };
+        if !stream.dict.has_type(b"ObjStm") {
+            continue;
+        }
+        if let Ok(obj_stream) = lopdf::ObjectStream::new(stream) {
+            members.extend(obj_stream.objects);
+        }
+    }
+    for (id, object) in members {
+        inner.objects.entry(id).or_insert(object);
+    }
 }
 
 fn int_entry(dict: &lopdf::Dictionary, key: &[u8]) -> Option<i64> {
