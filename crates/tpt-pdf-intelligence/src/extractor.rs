@@ -164,7 +164,7 @@ fn extract_text_from_operators(ops: &[crate::PdfOperator]) -> crate::PdfResult<S
 
 pub fn extract_blocks_from_operators(
     ops: &[crate::PdfOperator],
-    media_box: &Rect,
+    _media_box: &Rect,
 ) -> crate::PdfResult<Vec<TextBlock>> {
     let mut blocks = Vec::new();
     let mut current_text = String::new();
@@ -175,8 +175,6 @@ pub fn extract_blocks_from_operators(
     let mut font_size = 12.0;
     let mut is_bold = false;
     let mut is_italic = false;
-    let mut block_start_x = 0.0;
-    let mut block_start_y = 0.0;
     let mut block_min_x = f64::MAX;
     let mut block_max_x = f64::MIN;
     let mut block_min_y = f64::MAX;
@@ -194,8 +192,8 @@ pub fn extract_blocks_from_operators(
                 min_y: f64,
                 max_y: f64| {
         if !text.is_empty() {
-            let x1 = min_x.min(media_box.x1);
-            let x2 = max_x.max(media_box.x1);
+            let x1 = min_x;
+            let x2 = max_x;
             let y1 = min_y;
             let y2 = max_y.max(min_y + font_size);
             blocks.push(TextBlock {
@@ -213,8 +211,6 @@ pub fn extract_blocks_from_operators(
         match op {
             crate::PdfOperator::BeginText => {
                 in_text = true;
-                block_start_x = current_x;
-                block_start_y = current_y;
                 block_min_x = current_x;
                 block_max_x = current_x;
                 block_min_y = current_y;
@@ -333,12 +329,19 @@ pub fn extract_blocks_from_operators(
                 if in_text {
                     let text = std::str::from_utf8(&data.0).unwrap_or("");
                     let width = estimate_text_width(text, font_size);
+                    if !has_text_in_block {
+                        block_min_x = current_x;
+                        block_max_x = current_x;
+                        block_min_y = current_y;
+                        block_max_y = current_y + font_size;
+                    }
+                    let start_x = current_x;
                     current_text.push_str(text);
                     current_x += width;
-                    block_min_x = block_min_x.min(block_start_x);
+                    block_min_x = block_min_x.min(start_x);
                     block_max_x = block_max_x.max(current_x);
-                    block_min_y = block_min_y.min(block_start_y);
-                    block_max_y = block_max_y.max(block_start_y + font_size);
+                    block_min_y = block_min_y.min(current_y);
+                    block_max_y = block_max_y.max(current_y + font_size);
                     has_text_in_block = true;
                 }
             }
@@ -346,9 +349,16 @@ pub fn extract_blocks_from_operators(
                 if in_text {
                     let text = std::str::from_utf8(data).unwrap_or("");
                     let width = estimate_text_width(text, font_size);
+                    if !has_text_in_block {
+                        block_min_x = current_x;
+                        block_max_x = current_x;
+                        block_min_y = current_y;
+                        block_max_y = current_y + font_size;
+                    }
+                    let start_x = current_x;
                     current_text.push_str(text);
                     current_x += width;
-                    block_min_x = block_min_x.min(block_start_x);
+                    block_min_x = block_min_x.min(start_x);
                     block_max_x = block_max_x.max(current_x);
                     has_text_in_block = true;
                 }
@@ -357,10 +367,19 @@ pub fn extract_blocks_from_operators(
                 for element in elements {
                     let text = std::str::from_utf8(&element.text).unwrap_or("");
                     let width = estimate_text_width(text, font_size);
+                    if !has_text_in_block {
+                        block_min_x = current_x;
+                        block_max_x = current_x;
+                        block_min_y = current_y;
+                        block_max_y = current_y + font_size;
+                    }
+                    let start_x = current_x;
                     current_text.push_str(text);
                     current_x += width + element.adjustment;
-                    block_min_x = block_min_x.min(block_start_x);
+                    block_min_x = block_min_x.min(start_x);
                     block_max_x = block_max_x.max(current_x);
+                    block_min_y = block_min_y.min(current_y);
+                    block_max_y = block_max_y.max(current_y + font_size);
                     has_text_in_block = true;
                 }
             }
