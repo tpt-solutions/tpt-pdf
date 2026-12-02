@@ -295,6 +295,9 @@ impl PdfViewer {
         self.viewport.x = 0.0;
         self.viewport.y = 0.0;
         self.last_error = None;
+        // Prefetch queued around the old page is now stale; drop it so the
+        // user's page is rendered first.
+        self.pool.cancel_prefetch();
         Ok(())
     }
 
