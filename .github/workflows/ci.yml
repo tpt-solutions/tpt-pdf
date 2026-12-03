@@ -132,7 +132,7 @@ jobs:
         env:
           TPT_PDF_CAPI_PATH: ${{ github.workspace }}/target/release/libtpt_pdf_capi.so
         run: go test ./...
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "22"
