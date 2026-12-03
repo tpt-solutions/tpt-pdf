@@ -565,12 +565,7 @@ impl PdfViewer {
             return Ok(Vec::new());
         }
         let vp = self.viewport;
-        let view = (
-            vp.x.max(0.0) as u32,
-            vp.y.max(0.0) as u32,
-            win_w,
-            win_h,
-        );
+        let view = (vp.x.max(0.0) as u32, vp.y.max(0.0) as u32, win_w, win_h);
         let mut pending: HashSet<u64> = HashSet::new();
         for spec in TileGrid::new(page_w, page_h, tile_size).tiles_in(view) {
             pending.insert(self.pool.submit_tile(

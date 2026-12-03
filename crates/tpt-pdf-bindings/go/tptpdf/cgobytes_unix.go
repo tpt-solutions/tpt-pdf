@@ -8,11 +8,7 @@ package tptpdf
 */
 import "C"
 
-import (
-	"errors"
-	"fmt"
-	"unsafe"
-)
+import "unsafe"
 
 func goCString(p unsafe.Pointer) string {
 	var n int

@@ -73,9 +73,17 @@ fn glyph_advances_come_from_the_widths_array() {
     let glyphs = page_glyphs(&doc, &page).unwrap();
     assert_eq!(glyphs.len(), 2);
     assert_eq!(glyphs[0].ch, 'A');
-    assert!(close(glyphs[0].bbox[0], 50.0) && close(glyphs[0].bbox[2], 57.0), "{:?}", glyphs[0]);
+    assert!(
+        close(glyphs[0].bbox[0], 50.0) && close(glyphs[0].bbox[2], 57.0),
+        "{:?}",
+        glyphs[0]
+    );
     assert_eq!(glyphs[1].ch, 'B');
-    assert!(close(glyphs[1].bbox[0], 57.0) && close(glyphs[1].bbox[2], 60.0), "{:?}", glyphs[1]);
+    assert!(
+        close(glyphs[1].bbox[0], 57.0) && close(glyphs[1].bbox[2], 60.0),
+        "{:?}",
+        glyphs[1]
+    );
     // Boxes span one font size from the baseline.
     assert!(close(glyphs[0].bbox[1], 100.0) && close(glyphs[0].bbox[3], 110.0));
 }
@@ -83,7 +91,10 @@ fn glyph_advances_come_from_the_widths_array() {
 #[test]
 fn courier_without_widths_is_monospaced() {
     // F2 is Courier with no widths: 600 units per glyph.
-    let doc = pdf("BT /F2 12 Tf 100 700 Td (Hi) Tj ET", helvetica_with_widths(0, &[]));
+    let doc = pdf(
+        "BT /F2 12 Tf 100 700 Td (Hi) Tj ET",
+        helvetica_with_widths(0, &[]),
+    );
     let page = doc.get_page(1).unwrap();
     let glyphs = page_glyphs(&doc, &page).unwrap();
     assert_eq!(glyphs.len(), 2);
@@ -116,5 +127,9 @@ fn ctm_scales_and_moves_glyph_boxes() {
     let glyphs = page_glyphs(&doc, &page).unwrap();
     assert_eq!(glyphs.len(), 1);
     // Origin (5,5) -> (15, 30) after cm; width 5 -> 10 after cm.
-    assert!(close(glyphs[0].bbox[0], 20.0) && close(glyphs[0].bbox[2], 30.0), "{:?}", glyphs[0]);
+    assert!(
+        close(glyphs[0].bbox[0], 20.0) && close(glyphs[0].bbox[2], 30.0),
+        "{:?}",
+        glyphs[0]
+    );
 }

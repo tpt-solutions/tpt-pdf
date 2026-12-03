@@ -195,7 +195,9 @@ fn show(
     while i < bytes.len() {
         let (code, ch) = if font.two_byte {
             let end = (i + 2).min(bytes.len());
-            let code = bytes[i..end].iter().fold(0u32, |acc, b| (acc << 8) | u32::from(*b));
+            let code = bytes[i..end]
+                .iter()
+                .fold(0u32, |acc, b| (acc << 8) | u32::from(*b));
             (code, '\u{FFFD}')
         } else {
             let code = u32::from(bytes[i]);
@@ -212,7 +214,9 @@ fn show(
         // Glyph box in text space: from the origin to the advance, one font
         // size tall, at the text rise. Mapped to user space through Tm and CTM.
         let advance = w0 * fs;
-        let to_user = M([th, 0.0, 0.0, 1.0, 0.0, state.rise]).then(*tm).then(state.ctm);
+        let to_user = M([th, 0.0, 0.0, 1.0, 0.0, state.rise])
+            .then(*tm)
+            .then(state.ctm);
         let corners = [
             to_user.apply(0.0, 0.0),
             to_user.apply(advance, 0.0),
@@ -220,9 +224,15 @@ fn show(
             to_user.apply(advance, fs),
         ];
         let x1 = corners.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
-        let x2 = corners.iter().map(|c| c.0).fold(f64::NEG_INFINITY, f64::max);
+        let x2 = corners
+            .iter()
+            .map(|c| c.0)
+            .fold(f64::NEG_INFINITY, f64::max);
         let y1 = corners.iter().map(|c| c.1).fold(f64::INFINITY, f64::min);
-        let y2 = corners.iter().map(|c| c.1).fold(f64::NEG_INFINITY, f64::max);
+        let y2 = corners
+            .iter()
+            .map(|c| c.1)
+            .fold(f64::NEG_INFINITY, f64::max);
         glyphs.push(Glyph {
             ch,
             bbox: [x1, y1, x2, y2],
@@ -256,7 +266,10 @@ fn page_fonts(doc: &lopdf::Document, page: &Page) -> HashMap<String, Option<Font
     };
     for (name, font_obj) in font_dict.iter() {
         let name = String::from_utf8_lossy(name).into_owned();
-        out.insert(name, font_widths(doc, resolve(doc, font_obj).as_dict().ok()));
+        out.insert(
+            name,
+            font_widths(doc, resolve(doc, font_obj).as_dict().ok()),
+        );
     }
     out
 }
@@ -271,7 +284,11 @@ fn font_widths(doc: &lopdf::Document, font: Option<&Dictionary>) -> Option<FontW
         .and_then(|b| b.as_name().ok())
         .map(|n| String::from_utf8_lossy(n).into_owned())
         .unwrap_or_default();
-    let fallback = if base.contains("Courier") { 600.0 } else { 500.0 };
+    let fallback = if base.contains("Courier") {
+        600.0
+    } else {
+        500.0
+    };
     let first_char = font
         .get(b"FirstChar")
         .ok()

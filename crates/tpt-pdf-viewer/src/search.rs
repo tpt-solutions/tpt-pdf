@@ -244,10 +244,22 @@ pub fn highlight_rects(
             let first = owner[i];
             let last = owner[i + n - 1];
             let covered = &glyphs[first..=last];
-            let x1 = covered.iter().map(|g| g.bbox[0]).fold(f64::INFINITY, f64::min);
-            let y1 = covered.iter().map(|g| g.bbox[1]).fold(f64::INFINITY, f64::min);
-            let x2 = covered.iter().map(|g| g.bbox[2]).fold(f64::NEG_INFINITY, f64::max);
-            let y2 = covered.iter().map(|g| g.bbox[3]).fold(f64::NEG_INFINITY, f64::max);
+            let x1 = covered
+                .iter()
+                .map(|g| g.bbox[0])
+                .fold(f64::INFINITY, f64::min);
+            let y1 = covered
+                .iter()
+                .map(|g| g.bbox[1])
+                .fold(f64::INFINITY, f64::min);
+            let x2 = covered
+                .iter()
+                .map(|g| g.bbox[2])
+                .fold(f64::NEG_INFINITY, f64::max);
+            let y2 = covered
+                .iter()
+                .map(|g| g.bbox[3])
+                .fold(f64::NEG_INFINITY, f64::max);
             rects.push([x1, y1, x2, y2]);
             i += n;
         } else {

@@ -26,7 +26,10 @@ fn library_search_finds_text_across_files_and_reports_unreadable_ones() {
 
     let report = lib.search_text("simple fixture");
     assert!(
-        report.hits.iter().any(|h| h.path == readable && h.page_1_indexed == 1),
+        report
+            .hits
+            .iter()
+            .any(|h| h.path == readable && h.page_1_indexed == 1),
         "expected a hit in the readable file: {:?}",
         report.hits
     );
@@ -83,8 +86,12 @@ fn lazy_loading_evicts_pages_far_from_the_current_page() {
     use std::time::Duration;
     let doc = tpt_pdf_core::PdfDocument::load(&fixtures::multi_page(10)).unwrap();
     let mut v = tpt_pdf_viewer::PdfViewer::new(doc).unwrap();
-    v.render_current(Duration::from_secs(10)).expect("render page 1");
-    assert!(v.is_page_cached(1), "page 1 should be cached after rendering");
+    v.render_current(Duration::from_secs(10))
+        .expect("render page 1");
+    assert!(
+        v.is_page_cached(1),
+        "page 1 should be cached after rendering"
+    );
 
     // Jump far away: page 1 is outside the window and must be evicted.
     v.goto_page(8).unwrap();
@@ -99,7 +106,10 @@ fn tiles_cover_the_viewport_only_at_high_zoom() {
 
     // A 2000 x 2000 window holds the page at 100%: no tiles.
     v.resize(2000, 2000);
-    assert!(v.render_visible_tiles(256, Duration::from_secs(5)).unwrap().is_empty());
+    assert!(v
+        .render_visible_tiles(256, Duration::from_secs(5))
+        .unwrap()
+        .is_empty());
 
     // At 2x the page (1632 x 2112 px) is larger than a 1000 x 1000 window:
     // visible tiles come back,
@@ -117,7 +127,6 @@ fn tiles_cover_the_viewport_only_at_high_zoom() {
     }
 }
 
-
 #[test]
 fn region_render_matches_the_same_crop_of_the_full_page() {
     use tpt_pdf_render::page::PageRenderer;
@@ -126,7 +135,9 @@ fn region_render_matches_the_same_crop_of_the_full_page() {
     let renderer = PageRenderer::new();
     let full = renderer.render_to_bitmap(&doc, &page, 96.0).unwrap();
     let (x, y, w, h) = (37u32, 41u32, 150u32, 90u32);
-    let region = renderer.render_region(&doc, &page, 96.0, (x, y, w, h)).unwrap();
+    let region = renderer
+        .render_region(&doc, &page, 96.0, (x, y, w, h))
+        .unwrap();
     assert_eq!((region.width, region.height), (w, h));
     for row in 0..h {
         for col in 0..w {
@@ -140,4 +151,3 @@ fn region_render_matches_the_same_crop_of_the_full_page() {
         }
     }
 }
-

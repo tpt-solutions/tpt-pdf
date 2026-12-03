@@ -51,10 +51,10 @@ pub use editing::{
 };
 pub use extras::{
     build_reflow_view, compare_documents, extract_to_csv, flatten_overlay, identify_fonts,
-    make_sign_request, LibrarySearchHit, LibrarySearchReport, revision_overlay, run_batch, self_sign_in_viewer, sign_request_sidecar_path,
+    make_sign_request, revision_overlay, run_batch, self_sign_in_viewer, sign_request_sidecar_path,
     write_sign_request, Autosave, AutosaveEntry, BatchEntry, BatchOp, DiffEntry, DocumentDiff,
-    DocumentLibrary, ExtractionRule, FlattenReport, FontMatch, LibraryEntry, ReflowParagraph,
-    ReflowView, SelfSignResult, SignRequest, UndoStack,
+    DocumentLibrary, ExtractionRule, FlattenReport, FontMatch, LibraryEntry, LibrarySearchHit,
+    LibrarySearchReport, ReflowParagraph, ReflowView, SelfSignResult, SignRequest, UndoStack,
 };
 pub use eyedropper::{pdf_point_to_device, sample_bitmap, sample_bitmap_3x3, ColorSample, Rgba8};
 pub use fixtures::{

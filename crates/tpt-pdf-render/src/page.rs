@@ -72,7 +72,13 @@ impl PageRenderer {
         let (ox, oy, w, h) = region;
         let scale = (dpi / 72.0).max(0.01);
         let mut target = BitmapRenderTarget::new(w.max(1), h.max(1), dpi)?;
-        self.render_page_into_offset(doc, page, &mut target, scale, (f64::from(ox), f64::from(oy)))?;
+        self.render_page_into_offset(
+            doc,
+            page,
+            &mut target,
+            scale,
+            (f64::from(ox), f64::from(oy)),
+        )?;
         Ok(target.into_bitmap())
     }
 
