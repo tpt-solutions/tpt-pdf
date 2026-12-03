@@ -47,6 +47,10 @@ pub mod redact;
 pub mod xref;
 
 pub use compression::{decode_stream, encode_stream, encode_stream_with_level};
+/// The underlying PDF object model, re-exported so downstream crates can
+/// read `Page::inner_page` and the document's objects without their own
+/// dependency on the same version.
+pub use lopdf;
 pub use document::{Catalog, Page, PdfDocument, ResourceDictionary};
 pub use encryption::{
     aes128_cbc_decrypt, aes128_cbc_encrypt, decrypt_document, encrypt_document, rc4_encrypt,

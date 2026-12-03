@@ -206,14 +206,15 @@ pub fn search_page(doc: &PdfDocument, page_1_indexed: usize, needle: &str) -> Ve
     SearchController::new().search_page(doc, page_1_indexed, needle)
 }
 
-/// Approximate highlight rectangles for `needle` on one page, in PDF user
-/// space, one per match (case-insensitive).
+/// Highlight rectangles for `needle` on one page, in PDF user space, one per
+/// match (case-insensitive).
 ///
-/// The extractor gives a bounding box per text block, not per glyph, so the
-/// match position is estimated by splitting the block's width evenly across
-/// its characters. This is exact for monospaced text and approximate for
-/// proportional fonts; it is good enough for drawing a highlight, not for
-/// measuring text.
+/// Each match is the union of the boxes of the glyphs it covers. The glyph
+/// boxes come from [`tpt_pdf_intelligence::page_glyphs`], which advances glyphs
+/// by the font's widths. Boxes are one font size tall from the baseline, not
+/// the font's real ascent and descent. Type0 (two-byte) fonts are positioned
+/// by a fallback width and do not match text, since their glyphs have no
+/// character mapping yet.
 pub fn highlight_rects(
     doc: &PdfDocument,
     page_1_indexed: usize,
@@ -223,30 +224,34 @@ pub fn highlight_rects(
         return Ok(Vec::new());
     }
     let page = doc.get_page(page_1_indexed)?;
-    let blocks = TextExtractor::new().extract_text_blocks(&page, doc)?;
-    let needle_lower: Vec<char> = needle.to_lowercase().chars().collect();
-    let mut rects = Vec::new();
-    for block in &blocks {
-        let chars: Vec<char> = block.text.chars().collect();
-        let lower: Vec<char> = chars.iter().flat_map(|c| c.to_lowercase()).collect();
-        // Lowercasing can change length for some characters; only use the
-        // block when the two views line up, so indices map back exactly.
-        if lower.len() != chars.len() || needle_lower.is_empty() {
-            continue;
+    let glyphs = tpt_pdf_intelligence::page_glyphs(doc, &page)?;
+
+    // Lowercased text, with the glyph each lowercase character came from.
+    let mut text: Vec<char> = Vec::new();
+    let mut owner: Vec<usize> = Vec::new();
+    for (index, glyph) in glyphs.iter().enumerate() {
+        for lower in glyph.ch.to_lowercase() {
+            text.push(lower);
+            owner.push(index);
         }
-        let n = needle_lower.len();
-        let width = block.bbox.x2 - block.bbox.x1;
-        let total = chars.len() as f64;
-        let mut i = 0;
-        while i + n <= lower.len() {
-            if lower[i..i + n] == needle_lower[..] {
-                let x1 = block.bbox.x1 + width * (i as f64 / total);
-                let x2 = block.bbox.x1 + width * ((i + n) as f64 / total);
-                rects.push([x1, block.bbox.y1, x2, block.bbox.y2]);
-                i += n;
-            } else {
-                i += 1;
-            }
+    }
+    let needle: Vec<char> = needle.to_lowercase().chars().collect();
+    let n = needle.len();
+    let mut rects = Vec::new();
+    let mut i = 0;
+    while i + n <= text.len() {
+        if text[i..i + n] == needle[..] {
+            let first = owner[i];
+            let last = owner[i + n - 1];
+            let covered = &glyphs[first..=last];
+            let x1 = covered.iter().map(|g| g.bbox[0]).fold(f64::INFINITY, f64::min);
+            let y1 = covered.iter().map(|g| g.bbox[1]).fold(f64::INFINITY, f64::min);
+            let x2 = covered.iter().map(|g| g.bbox[2]).fold(f64::NEG_INFINITY, f64::max);
+            let y2 = covered.iter().map(|g| g.bbox[3]).fold(f64::NEG_INFINITY, f64::max);
+            rects.push([x1, y1, x2, y2]);
+            i += n;
+        } else {
+            i += 1;
         }
     }
     Ok(rects)

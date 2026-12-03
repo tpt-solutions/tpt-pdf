@@ -1,4 +1,5 @@
 pub mod content_stream;
+pub mod glyphs;
 mod converter;
 mod detector;
 pub mod extractor;
@@ -6,6 +7,7 @@ mod subsetter;
 pub mod table_export;
 
 pub use content_stream::{ContentStream, PdfOperator};
+pub use glyphs::{page_glyphs, Glyph};
 pub use converter::FormatConverter;
 pub use detector::TableDetector;
 pub use extractor::{

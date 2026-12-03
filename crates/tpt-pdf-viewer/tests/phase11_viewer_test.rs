@@ -351,12 +351,17 @@ fn search_highlight_sits_inside_the_matched_text_block() {
     let [x1, y1, x2, y2] = rects[0];
     // The block spans x = 100..166 (11 characters at 6 pt). "World" starts at
     // character 6, so its estimated span is 136..166.
-    assert!((x1 - 136.0).abs() < 1.0, "x1 = {x1}");
-    assert!((x2 - 166.0).abs() < 1.0, "x2 = {x2}");
+    // Courier is 600 units per glyph, so at 12 pt each glyph is 7.2 pt.
+    // "World" starts at glyph 6: 100 + 6 * 7.2 = 143.2, and ends at 179.2.
+    assert!((x1 - 143.2).abs() < 1e-6, "x1 = {x1}");
+    assert!((x2 - 179.2).abs() < 1e-6, "x2 = {x2}");
     assert!(
         y1 <= 700.0 && y2 >= 700.0,
         "vertical span {y1}..{y2} must include the baseline"
     );
+    // Case-insensitive, one rectangle per match: "Hello World" has three l's.
+    let ls = tpt_pdf_viewer::search::highlight_rects(&doc, 1, "L").unwrap();
+    assert_eq!(ls.len(), 3, "{ls:?}");
     // Missing text gives no rectangles.
     assert!(tpt_pdf_viewer::search::highlight_rects(&doc, 1, "zzz")
         .unwrap()
