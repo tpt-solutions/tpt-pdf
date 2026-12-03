@@ -20,7 +20,7 @@ thiserror = "1"
 serde = { version = "1", features = ["derive"] }
 time = { version = "0.3", features = ["formatting"] }
 miniz_oxide = "0.8"
-sha2 = "0.10"
+sha2 = "0.11"
 ttf-parser = "0.25"
 ecdsa = { version = "0.17", features = ["std"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std", "arithmetic"] }
