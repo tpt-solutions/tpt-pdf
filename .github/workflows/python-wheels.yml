@@ -35,7 +35,7 @@ jobs:
           - os: macos-14
             lib: libtpt_pdf_capi.dylib
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.92
       - uses: Swatinem/rust-cache@v2
       - name: Build C ABI library and bundle it into the package
