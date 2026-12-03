@@ -21,7 +21,7 @@ image = { version = "0.24", default-features = false, features = ["jpeg", "png"]
 ttf-parser = "0.25"
 thiserror = "1"
 serde = { version = "1", features = ["derive"] }
-hayro-jbig2 = { version = "0.3", optional = true }
+hayro-jbig2 = { version = "0.4", optional = true }
 hayro-jpeg2000 = { version = "0.4", optional = true }
 hayro-ccitt = { version = "0.3", optional = true }
 lyon_path = "1"
