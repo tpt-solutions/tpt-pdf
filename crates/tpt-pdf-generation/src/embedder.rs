@@ -185,7 +185,7 @@ impl FontEmbedder {
     /// The font's built-in encoding is used (no `/Encoding` entry is written).
     /// Widths are the charstring `hsbw` advances scaled by `FontMatrix`.
     /// Descriptor `Ascent`/`Descent` come from the `FontBBox` top and bottom;
-    /// `CapHeight` is 700 and `StemV` 80 (not read from the font). Non-PFB/PFA
+    /// `CapHeight` is read from the `H` outline (700 if it cannot be read) and `StemV` is 80 (not read). Non-PFB/PFA
     /// input is a parse error. Limits are described in `type1.rs`.
     pub fn embed_type1(
         &self,
@@ -235,7 +235,7 @@ impl FontEmbedder {
         );
         descriptor.set("Ascent", Object::Integer(bbox[3]));
         descriptor.set("Descent", Object::Integer(bbox[1]));
-        descriptor.set("CapHeight", Object::Integer(700));
+        descriptor.set("CapHeight", Object::Integer(prog.cap_height.unwrap_or(700)));
         descriptor.set("StemV", Object::Integer(80));
         descriptor.set("FontFile", Object::Reference(file_id));
         doc.objects

@@ -71,6 +71,10 @@ pub(crate) struct Type1Program {
     pub encoding: Vec<Option<String>>,
     /// Advance width per glyph name, in 1000-unit glyph space.
     pub glyph_widths: HashMap<String, i64>,
+    /// Top edge of the `H` outline in 1000-unit glyph space, or `None` when
+    /// the glyph is missing or uses a feature this reader does not run
+    /// (`seac`, or subroutine nesting past the limit).
+    pub cap_height: Option<i64>,
 }
 
 /// Parse a Type 1 font program (PFB or PFA).
@@ -104,6 +108,7 @@ pub(crate) fn parse(data: &[u8]) -> PdfResult<Type1Program> {
         .unwrap_or(0.001);
     let encoding = parse_encoding(&clear);
     let glyph_widths = charstring_widths(&private, matrix_a * 1000.0)?;
+    let cap_height = glyph_top(&private, "H").map(|top| (top * matrix_a * 1000.0).round() as i64);
 
     Ok(Type1Program {
         font_name,
@@ -115,6 +120,7 @@ pub(crate) fn parse(data: &[u8]) -> PdfResult<Type1Program> {
         fixed_pitch,
         encoding,
         glyph_widths,
+        cap_height,
     })
 }
 
@@ -363,6 +369,337 @@ fn hsbw_width(cs: &[u8]) -> Option<f64> {
     None
 }
 
+/// Top edge (largest y, in glyph units) of the named glyph's outline, or
+/// `None` if the glyph is absent or cannot be run.
+fn glyph_top(private: &[u8], name: &str) -> Option<f64> {
+    let start = find(private, b"/CharStrings")?;
+    let len_iv = word_after(private, b"/lenIV")
+        .and_then(|w| w.parse::<i64>().ok())
+        .unwrap_or(4);
+    let subrs = parse_subrs(private, len_iv);
+    let mut pos = start + "/CharStrings".len();
+    while pos < private.len() {
+        if private[pos] != b'/' {
+            pos += 1;
+            continue;
+        }
+        match charstring_entry(private, pos) {
+            Some((entry_name, body_start, body_len, next)) => {
+                if entry_name == name {
+                    let raw = &private[body_start..body_start + body_len];
+                    let cs = if len_iv < 0 {
+                        raw.to_vec()
+                    } else {
+                        decrypt(raw, CHARSTRING_KEY, len_iv as usize)
+                    };
+                    let mut st = PathState::new();
+                    run_charstring(&cs, &subrs, &mut st, 0).ok()?;
+                    return st.top.is_finite().then_some(st.top);
+                }
+                pos = next;
+            }
+            None => pos += 1,
+        }
+    }
+    None
+}
+
+/// Local subroutines from the private dictionary, decrypted. Entries are
+/// `dup <index> <length> RD <bytes> NP`; missing indices stay empty.
+fn parse_subrs(private: &[u8], len_iv: i64) -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let Some(start) = find(private, b"/Subrs") else {
+        return out;
+    };
+    let end = find(private, b"/CharStrings").unwrap_or(private.len());
+    let mut pos = start;
+    while pos < end {
+        if !private[pos..].starts_with(b"dup ") {
+            pos += 1;
+            continue;
+        }
+        let mut i = pos + 4;
+        let num_start = i;
+        while i < private.len() && private[i].is_ascii_digit() {
+            i += 1;
+        }
+        let Some(index) = std::str::from_utf8(&private[num_start..i])
+            .ok()
+            .and_then(|t| t.parse::<usize>().ok())
+        else {
+            pos += 4;
+            continue;
+        };
+        while i < private.len() && is_ws(private[i]) {
+            i += 1;
+        }
+        let len_start = i;
+        while i < private.len() && private[i].is_ascii_digit() {
+            i += 1;
+        }
+        let Some(body_len) = std::str::from_utf8(&private[len_start..i])
+            .ok()
+            .and_then(|t| t.parse::<usize>().ok())
+        else {
+            pos += 4;
+            continue;
+        };
+        while i < private.len() && is_ws(private[i]) {
+            i += 1;
+        }
+        let tok_start = i;
+        while i < private.len()
+            && (private[i].is_ascii_alphabetic() || private[i] == b'-' || private[i] == b'|')
+        {
+            i += 1;
+        }
+        let token = &private[tok_start..i];
+        if !(token == b"RD" || token == b"-|" || token == b"rd") || i >= private.len() {
+            pos += 4;
+            continue;
+        }
+        let body_start = i + 1;
+        let Some(body_end) = body_start
+            .checked_add(body_len)
+            .filter(|e| *e <= private.len())
+        else {
+            break;
+        };
+        let raw = &private[body_start..body_end];
+        let body = if len_iv < 0 {
+            raw.to_vec()
+        } else {
+            decrypt(raw, CHARSTRING_KEY, len_iv as usize)
+        };
+        if out.len() <= index {
+            out.resize(index + 1, Vec::new());
+        }
+        out[index] = body;
+        pos = body_end;
+    }
+    out
+}
+
+/// Path extents and interpreter state for [`glyph_top`].
+struct PathState {
+    x: f64,
+    y: f64,
+    top: f64,
+    stack: Vec<f64>,
+    ps_stack: Vec<f64>,
+    ended: bool,
+}
+
+impl PathState {
+    fn new() -> Self {
+        PathState {
+            x: 0.0,
+            y: 0.0,
+            top: f64::NEG_INFINITY,
+            stack: Vec::new(),
+            ps_stack: Vec::new(),
+            ended: false,
+        }
+    }
+
+    fn touch(&mut self) {
+        self.top = self.top.max(self.y);
+    }
+
+    fn pop(&mut self) -> f64 {
+        self.stack.pop().unwrap_or(0.0)
+    }
+
+    /// The top `n` operands, bottom-first. `Err` when there are fewer.
+    fn args(&self, n: usize) -> Result<Vec<f64>, ()> {
+        if self.stack.len() < n {
+            return Err(());
+        }
+        Ok(self.stack[self.stack.len() - n..].to_vec())
+    }
+}
+
+/// Run one Type 1 charstring (or subroutine body) against `st`. Returns `Err`
+/// for features this reader does not implement, so the caller gives up on the
+/// glyph instead of guessing. Hint operators are ignored.
+fn run_charstring(cs: &[u8], subrs: &[Vec<u8>], st: &mut PathState, depth: usize) -> Result<(), ()> {
+    if depth > 10 {
+        return Err(());
+    }
+    let mut i = 0usize;
+    while i < cs.len() && !st.ended {
+        let v = cs[i];
+        match v {
+            32..=246 => {
+                st.stack.push(f64::from(i32::from(v) - 139));
+                i += 1;
+            }
+            247..=250 => {
+                let w = i32::from(*cs.get(i + 1).ok_or(())?);
+                st.stack.push(f64::from((i32::from(v) - 247) * 256 + w + 108));
+                i += 2;
+            }
+            251..=254 => {
+                let w = i32::from(*cs.get(i + 1).ok_or(())?);
+                st.stack.push(f64::from(-(i32::from(v) - 251) * 256 - w - 108));
+                i += 2;
+            }
+            255 => {
+                let b = cs.get(i + 1..i + 5).ok_or(())?;
+                st.stack
+                    .push(f64::from(i32::from_be_bytes([b[0], b[1], b[2], b[3]])));
+                i += 5;
+            }
+            _ => {
+                i += 1;
+                match v {
+                    1 | 3 => st.stack.clear(), // hstem, vstem
+                    4 => {
+                        // vmoveto
+                        st.y += st.pop();
+                        st.touch();
+                        st.stack.clear();
+                    }
+                    5 => {
+                        // rlineto
+                        let a = st.args(2)?;
+                        st.x += a[0];
+                        st.y += a[1];
+                        st.touch();
+                        st.stack.clear();
+                    }
+                    6 => {
+                        // hlineto
+                        st.x += st.pop();
+                        st.touch();
+                        st.stack.clear();
+                    }
+                    7 => {
+                        // vlineto
+                        st.y += st.pop();
+                        st.touch();
+                        st.stack.clear();
+                    }
+                    8 => {
+                        // rrcurveto: dx1 dy1 dx2 dy2 dx3 dy3
+                        let a = st.args(6)?;
+                        let x1 = st.x + a[0];
+                        let y1 = st.y + a[1];
+                        let x2 = x1 + a[2];
+                        let y2 = y1 + a[3];
+                        st.x = x2 + a[4];
+                        st.y = y2 + a[5];
+                        st.top = st.top.max(y1).max(y2);
+                        st.touch();
+                        st.stack.clear();
+                    }
+                    9 => st.stack.clear(), // closepath
+                    10 => {
+                        // callsubr
+                        let idx = st.pop();
+                        let idx = if idx >= 0.0 { idx as usize } else { usize::MAX };
+                        let body = subrs.get(idx).ok_or(())?.clone();
+                        run_charstring(&body, subrs, st, depth + 1)?;
+                    }
+                    11 => return Ok(()), // return
+                    13 => {
+                        // hsbw: sbx wx
+                        let a = st.args(2)?;
+                        st.x = a[0];
+                        st.y = 0.0;
+                        st.stack.clear();
+                    }
+                    14 => st.ended = true, // endchar
+                    21 => {
+                        // rmoveto
+                        let a = st.args(2)?;
+                        st.x += a[0];
+                        st.y += a[1];
+                        st.touch();
+                        st.stack.clear();
+                    }
+                    22 => {
+                        // hmoveto
+                        st.x += st.pop();
+                        st.stack.clear();
+                    }
+                    30 => {
+                        // vhcurveto: dy1 dx2 dy2 dx3
+                        let a = st.args(4)?;
+                        let y1 = st.y + a[0];
+                        let x2 = st.x + a[1];
+                        let y2 = y1 + a[2];
+                        st.x = x2 + a[3];
+                        st.y = y2;
+                        st.top = st.top.max(y1).max(y2);
+                        st.stack.clear();
+                    }
+                    31 => {
+                        // hvcurveto: dx1 dx2 dy2 dy3
+                        let a = st.args(4)?;
+                        let x1 = st.x + a[0];
+                        let x2 = x1 + a[1];
+                        let y2 = st.y + a[2];
+                        st.x = x2;
+                        st.y = y2 + a[3];
+                        st.top = st.top.max(y2).max(st.y);
+                        st.stack.clear();
+                    }
+                    12 => {
+                        let e = *cs.get(i).ok_or(())?;
+                        i += 1;
+                        match e {
+                            0..=2 => st.stack.clear(), // dotsection, vstem3, hstem3
+                            6 => return Err(()),       // seac: needs another glyph
+                            7 => {
+                                // sbw: sbx sby wx wy
+                                let a = st.args(4)?;
+                                st.x = a[0];
+                                st.y = a[1];
+                                st.stack.clear();
+                            }
+                            12 => {
+                                // div
+                                let b = st.pop();
+                                let a = st.pop();
+                                st.stack.push(if b != 0.0 { a / b } else { 0.0 });
+                            }
+                            16 => {
+                                // callothersubr: arg1 .. argn n othersubr#.
+                                // The arguments go to the PostScript stack so
+                                // that `pop` returns them in order. Flex and
+                                // hint replacement then run through callsubr;
+                                // their points already arrived as rmoveto
+                                // operands, which moved x and y.
+                                let _other = st.pop();
+                                let n = st.pop().max(0.0) as usize;
+                                let mut args = Vec::with_capacity(n);
+                                for _ in 0..n {
+                                    args.push(st.pop());
+                                }
+                                st.ps_stack = args.into_iter().rev().collect();
+                            }
+                            17 => {
+                                // pop
+                                let v = st.ps_stack.pop().unwrap_or(0.0);
+                                st.stack.push(v);
+                            }
+                            33 => {
+                                // setcurrentpoint: x y. The rmoveto path has
+                                // already placed the point, so only pop.
+                                st.stack.clear();
+                            }
+                            _ => st.stack.clear(),
+                        }
+                    }
+                    _ => st.stack.clear(),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Type 1 decryption (eexec and charstrings share the algorithm). The first
 /// `skip` decrypted bytes are dropped.
 pub(crate) fn decrypt(data: &[u8], key: u16, skip: usize) -> Vec<u8> {
@@ -507,5 +844,54 @@ mod tests {
             parse(b"%!PS-AdobeFont-1.0: Test"),
             Err(PdfError::Parse(_))
         ));
+    }
+
+    /// Encode an integer operand the way Type 1 charstrings do (small range).
+    fn num(n: i32) -> u8 {
+        assert!((-107..=107).contains(&n));
+        (n + 139) as u8
+    }
+
+    #[test]
+    fn cap_height_comes_from_the_top_of_the_outline() {
+        // hsbw(0, 500); rmoveto(0, 620); rlineto(100, 0); endchar
+        let cs = [num(0), 248, 136, 13, num(0), 249, 0, 21, num(100), num(0), 5, 14];
+        let mut st = PathState::new();
+        run_charstring(&cs, &[], &mut st, 0).unwrap();
+        assert_eq!(st.top, 620.0 + 0.0);
+    }
+
+    #[test]
+    fn curve_control_points_count_toward_the_top() {
+        // hsbw(0,500); rrcurveto(0,50, 0,50, 100,-20): the control point at
+        // y = 100 is above the end point at y = 80, so the top is 100.
+        let cs = [
+            num(0), 248, 136, 13, num(0), num(0), 21,
+            num(0), num(50), num(0), num(50), num(100), num(-20), 8,
+            14,
+        ];
+        let mut st = PathState::new();
+        run_charstring(&cs, &[], &mut st, 0).unwrap();
+        assert_eq!(st.top, 100.0);
+    }
+
+    #[test]
+    fn callsubr_runs_the_subroutine_body() {
+        // Subroutine 0 is "0 400 rmoveto return": it moves up 400 and returns.
+        // 400 is encoded as two bytes: (400 - 108) = 292 = 1 * 256 + 36.
+        let body0 = vec![num(0), 248, 36, 21, 11];
+        // Glyph: hsbw(0, 500); 0 callsubr; endchar.
+        let cs = [num(0), 248, 136, 13, num(0), 10, 14];
+        let mut st = PathState::new();
+        run_charstring(&cs, &[body0], &mut st, 0).unwrap();
+        assert_eq!(st.top, 400.0);
+    }
+
+    #[test]
+    fn seac_is_refused_rather_than_guessed() {
+        // hsbw(0,500); 0 0 0 0 0 seac-style escape (12 6)
+        let cs = [num(0), 248, 136, 13, 12, 6];
+        let mut st = PathState::new();
+        assert!(run_charstring(&cs, &[], &mut st, 0).is_err());
     }
 }

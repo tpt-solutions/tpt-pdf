@@ -117,6 +117,14 @@ fn embed_type1_pfa_matches_pfb() {
     let font = dict_of(&doc, font_id);
     assert_eq!(name_of(font, b"Subtype"), b"Type1");
 
+    // CapHeight comes from the H outline: the synthetic glyphs are 100 units
+    // tall, so the descriptor must say 100, not the 700 fallback.
+    let descriptor = dict_of(
+        &doc,
+        font.get(b"FontDescriptor").and_then(Object::as_reference).expect("descriptor"),
+    );
+    assert_eq!(descriptor.get(b"CapHeight").and_then(Object::as_i64).unwrap(), 100);
+
     // ToUnicode carries a bfchar section.
     let to_unicode_ref = font
         .get(b"ToUnicode")
