@@ -36,3 +36,5 @@ Thumbs.db
 # Misc
 *.pdb
 *.log
+*.pyc
+/crates/tpt-pdf-bindings/python/tpt_pdf/tests
