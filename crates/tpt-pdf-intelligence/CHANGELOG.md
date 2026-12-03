@@ -16,4 +16,8 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
 - `FontSubsetter` for collecting used codepoints and subsetting TrueType fonts.
 - `content_stream::parse_content_stream` for tokenizing content streams into
   `PdfOperator` values.
-- Table export support.
+- Table export support: CSV (`table_to_csv`, `tables_to_csv`) and XLSX
+  (`tables_to_xlsx_bytes`).
+- Per-glyph positions with `page_glyphs` and `Glyph`, used for search highlights.
+- `TextExtractor` options: `with_column_detection`, `with_table_detection`, and
+  `with_formatting`.

@@ -16,3 +16,19 @@ and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.h
   signatures over the PDF byte range.
 - `PdfAValidator` with `validate` and `make_compliant`.
 - Metadata editing, watermarking, page reordering, and form-filling helpers.
+- `DigitalSigner::from_pkcs8` for signing with a caller-supplied key and
+  certificate.
+- `run_preflight` with `PreflightConfig`, `PreflightReport`, and
+  `PreflightIssue`. Preflight reports problems and does not fix them.
+- `signature_status` and `SignatureReport` for reading signatures in a file.
+- `PdfUAValidator` with `validate` and `make_accessible`, and
+  `build_structure_tree` for tagged PDF.
+- `add_missing_to_unicode` and `ToUnicodeReport` for simple fonts without a
+  `ToUnicode` map.
+- `apply_text_watermark` with `Watermark`, and `apply_bates_numbering`.
+
+### Removed
+
+- `DigitalSigner::new(cert, rcgen::KeyPair)`. Use `DigitalSigner::self_signed`
+  or `DigitalSigner::from_pkcs8`. The `rcgen` dependency is gone.
+

@@ -258,7 +258,7 @@ Source: project review. Workspace builds clean; `cargo test --workspace` passes 
 
 - [x] `build_cms_signed_data` rewritten as RFC 5652 detached SignedData (signedAttrs, IssuerAndSerialNumber sid, single SHA-256 hash). ByteRange computation also fixed; `last_signed_pdf()` returns the bytes to write
 - [x] Round-trip tests in `tpt-pdf-generation/tests/signing_test.rs` (sign, verify, tamper detection, x509-parser structure check, `openssl cms -verify -noverify`). Not yet validated in Acrobat or `pdfsig`
-- [x] CHANGELOG.md records the removed `DigitalSigner::new(cert, rcgen::KeyPair)` and the `verify` change
+- [x] CHANGELOG.md records the removed `DigitalSigner::new(cert, rcgen::KeyPair)`
 
 ### 11.C Hollow implementations
 

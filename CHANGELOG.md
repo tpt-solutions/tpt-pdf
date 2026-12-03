@@ -17,16 +17,9 @@ current state.
   removed. Use `DigitalSigner::self_signed(name)` or
   `DigitalSigner::from_pkcs8(cert_der, subject, pkcs8_der)`. The `rcgen`
   dependency is gone.
-- `tpt-pdf-generation`: `DigitalSigner::verify` no longer returns a hard-coded
-  `is_valid: false`. It is intended to delegate to the read-side check in
-  `signatures.rs` and report the real status *(in progress)*. Code that relied
-  on the old value must be reviewed.
-- `tpt-pdf-generation`: `BatesNumbering` operations in `BatchOp` now apply the
-  numbering instead of being silently ignored *(in progress)*. Batch output
-  changes accordingly.
 - `tpt-pdf-bindings/crates/tpt-pdf-capi`: the build no longer fails when
   `cbindgen` is missing. `TPT_PDF_SKIP_CBINDGEN` is honoured, and the committed
-  `include/tpt_pdf.h` is used with a warning *(in progress)*.
+  `include/tpt_pdf.h` is used with a warning.
 
 ### Added
 
@@ -37,7 +30,8 @@ current state.
   Global `--json`, stable exit codes (0 ok, 1 usage/IO, 2 PDF, 3 verification
   or compliance failure).
 - `tpt-pdf-wasm`: WebAssembly bindings exporting text extraction, page count,
-  table detection and Markdown conversion. Rendering is not exported.
+  table detection, Markdown conversion and `render_page_png`, which renders one
+  page to PNG.
 - `fuzz/`: cargo-fuzz targets for the xref/loader and content-stream parser.
 - Continuous integration: Windows and macOS build/test matrix, MSRV job,
   bindings job (C, C++, Python, Node, Go, Java), scheduled fuzzing, and a

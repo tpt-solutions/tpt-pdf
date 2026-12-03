@@ -124,8 +124,8 @@ registries yet.
 ## WebAssembly
 
 [`crates/tpt-pdf-wasm`](crates/tpt-pdf-wasm/README.md) exports text extraction,
-table detection, page count and Markdown conversion for use in the browser.
-Rendering is not exported yet.
+table detection, page count, Markdown conversion and single-page PNG rendering
+for use in the browser.
 
 ## Crates
 
