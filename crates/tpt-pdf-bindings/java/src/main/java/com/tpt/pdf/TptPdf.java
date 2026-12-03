@@ -72,7 +72,7 @@ public final class TptPdf implements AutoCloseable {
         MethodHandle fn = downcallStatic("tpt_pdf_document_load_from_file",
                 FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
         try (var arena = java.lang.foreign.Arena.ofConfined()) {
-            MemorySegment pathSeg = arena.allocateUtf8String(path.toString());
+            MemorySegment pathSeg = arena.allocateFrom(path.toString());
             MemorySegment result = (MemorySegment) fn.invokeExact(pathSeg);
             if (result.address() == 0L) {
                 throw new IOException("tpt_pdf_document_load_from_file returned NULL: " + lastErrorStatic());
@@ -136,7 +136,7 @@ public final class TptPdf implements AutoCloseable {
     }
     public void saveToFile(Path path) throws IOException {
         try (var arena = java.lang.foreign.Arena.ofConfined()) {
-            MemorySegment pathSeg = arena.allocateUtf8String(path.toString());
+            MemorySegment pathSeg = arena.allocateFrom(path.toString());
             int rc = (int) documentSaveToFile.invokeExact(handle, pathSeg);
             if (rc != 0) {
                 throw new IOException("saveToFile failed: " + lastError());
@@ -156,7 +156,7 @@ public final class TptPdf implements AutoCloseable {
         try {
             MemorySegment p = (MemorySegment) fn.invokeExact();
             if (p.address() == 0L) return "";
-            return p.reinterpret(Long.MAX_VALUE).getUtf8String(0);
+            return p.reinterpret(Long.MAX_VALUE).getString(0);
         } catch (Throwable t) {
             return "";
         }
@@ -168,7 +168,7 @@ public final class TptPdf implements AutoCloseable {
                     FunctionDescriptor.of(ValueLayout.ADDRESS));
             MemorySegment p = (MemorySegment) fn.invokeExact();
             if (p.address() == 0L) return "";
-            return p.reinterpret(Long.MAX_VALUE).getUtf8String(0);
+            return p.reinterpret(Long.MAX_VALUE).getString(0);
         } catch (Throwable t) {
             return "";
         }
@@ -294,7 +294,7 @@ public final class TptPdf implements AutoCloseable {
         public PageBuilder addText(String text, double x, double y, double fontSize,
                                    float r, float g, float b) throws IOException {
             try (var arena = java.lang.foreign.Arena.ofConfined()) {
-                MemorySegment textSeg = arena.allocateUtf8String(text);
+                MemorySegment textSeg = arena.allocateFrom(text);
                 MethodHandle fn = downcallStatic("tpt_pdf_page_builder_add_text",
                         FunctionDescriptor.of(
                                 ValueLayout.JAVA_INT,
@@ -342,7 +342,7 @@ public final class TptPdf implements AutoCloseable {
             if (ptr.address() == 0L) {
                 throw new IOException("text call failed: " + lastError());
             }
-            String s = ptr.reinterpret(Long.MAX_VALUE).getUtf8String(0);
+            String s = ptr.reinterpret(Long.MAX_VALUE).getString(0);
             try {
                 stringFree.invokeExact(ptr);
             } catch (Throwable ignore) {}
