@@ -16,7 +16,7 @@ categories = ["rendering::data-formats", "cryptography", "encoding"]
 tpt-pdf-core = { path = "../tpt-pdf-core", version = "0.1.0" }
 tpt-pdf-intelligence = { path = "../tpt-pdf-intelligence", version = "0.1.0" }
 lopdf = { version = "0.38", default-features = false, features = ["rayon", "jiff"] }
-thiserror = "1"
+thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 time = { version = "0.3", features = ["formatting"] }
 miniz_oxide = "0.8"
