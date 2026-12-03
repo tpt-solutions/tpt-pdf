@@ -22,7 +22,7 @@ ttf-parser = "0.25"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 hayro-jbig2 = { version = "0.4", optional = true }
-hayro-jpeg2000 = { version = "0.4", optional = true }
+hayro-jpeg2000 = { version = "0.5", optional = true }
 hayro-ccitt = { version = "0.3", optional = true }
 lyon_path = "1"
 lyon_tessellation = "1"
