@@ -99,7 +99,7 @@ jobs:
         run: cargo build -p tpt-pdf-capi --release
       - name: C and C++ smoke tests
         run: cargo test -p tpt-pdf-capi
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Python tests
