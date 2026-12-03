@@ -31,6 +31,7 @@ mod signer;
 pub mod signatures;
 mod structtree;
 mod type1;
+pub mod to_unicode;
 pub mod watermark;
 
 pub use builder::{
@@ -47,5 +48,6 @@ pub use signer::{DigitalSigner, PrivateKey, SignatureStatus, X509Certificate};
 pub use signatures::{signature_status, SignatureReport};
 pub use preflight::{run_preflight, PreflightConfig, PreflightIssue, PreflightKind, PreflightReport};
 pub use structtree::build_structure_tree;
+pub use to_unicode::{add_missing_to_unicode, ToUnicodeReport};
 pub use watermark::{apply_bates_numbering, apply_text_watermark, Watermark};
 pub use tpt_pdf_core::{PdfError, PdfResult};

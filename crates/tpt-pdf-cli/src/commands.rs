@@ -860,8 +860,23 @@ pub fn fix(file: &str, output: &str, recompress: bool, json: bool) -> CliResult<
         manual
             .push("document title is missing; set it with set_metadata (not guessed here)".into());
     }
-    manual
-        .push("ToUnicode and ICC profile remediation are not available as automatic fixes".into());
+    let tu = match doc.inner.as_mut() {
+        Some(inner) => tpt_pdf_generation::add_missing_to_unicode(inner),
+        None => tpt_pdf_generation::ToUnicodeReport::default(),
+    };
+    if tu.fonts_fixed > 0 {
+        applied.push(format!(
+            "added ToUnicode maps to {} font(s) from their encodings",
+            tu.fonts_fixed
+        ));
+    }
+    if tu.fonts_skipped > 0 || tu.unmapped_glyphs > 0 {
+        manual.push(format!(
+            "ToUnicode not added for {} font(s) and {} glyph(s): no usable encoding, or glyph names outside the built-in set",
+            tu.fonts_skipped, tu.unmapped_glyphs
+        ));
+    }
+    manual.push("ICC profile remediation is not available as an automatic fix".into());
 
     let remaining = PdfUAValidator::new()
         .validate(&doc)
