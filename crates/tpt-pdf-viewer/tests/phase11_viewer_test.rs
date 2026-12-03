@@ -353,11 +353,15 @@ fn search_highlight_sits_inside_the_matched_text_block() {
     // character 6, so its estimated span is 136..166.
     assert!((x1 - 136.0).abs() < 1.0, "x1 = {x1}");
     assert!((x2 - 166.0).abs() < 1.0, "x2 = {x2}");
-    assert!(y1 <= 700.0 && y2 >= 700.0, "vertical span {y1}..{y2} must include the baseline");
+    assert!(
+        y1 <= 700.0 && y2 >= 700.0,
+        "vertical span {y1}..{y2} must include the baseline"
+    );
     // Missing text gives no rectangles.
-    assert!(tpt_pdf_viewer::search::highlight_rects(&doc, 1, "zzz").unwrap().is_empty());
+    assert!(tpt_pdf_viewer::search::highlight_rects(&doc, 1, "zzz")
+        .unwrap()
+        .is_empty());
 }
-
 
 // ------------------------------------------------- table overlay, real table
 
@@ -381,7 +385,10 @@ fn table_overlay_finds_a_real_text_grid() {
     let bytes = pdf_with_content(&content);
     let doc = PdfDocument::load(&bytes).unwrap();
     let (bitmap, cells) = tpt_pdf_viewer::table_grid_preview(&doc, 1, 72.0).unwrap();
-    assert!(cells >= 9, "expected at least the 9 cells of the grid, got {cells}");
+    assert!(
+        cells >= 9,
+        "expected at least the 9 cells of the grid, got {cells}"
+    );
     assert_eq!(bitmap.width, 612);
     assert_eq!(bitmap.height, 792);
     // Some overlay colour must be present.

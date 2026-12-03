@@ -81,12 +81,7 @@ pub trait RenderTarget {
     /// Replace the current clipping path. Subsequent paints are masked to
     /// this path (intersection with any outer clip) until the next
     /// `pop_clip` or `reset_clip`.
-    fn push_clip(
-        &mut self,
-        path: &crate::executor::Path,
-        even_odd: bool,
-        options: PaintOptions,
-    );
+    fn push_clip(&mut self, path: &crate::executor::Path, even_odd: bool, options: PaintOptions);
     /// Pop the most recently pushed clip. The previous clip (if any) is
     /// restored.
     fn pop_clip(&mut self);
@@ -171,12 +166,7 @@ impl RenderTarget for BitmapRenderTarget {
         self.clip_stack.len()
     }
 
-    fn push_clip(
-        &mut self,
-        path: &crate::executor::Path,
-        even_odd: bool,
-        options: PaintOptions,
-    ) {
+    fn push_clip(&mut self, path: &crate::executor::Path, even_odd: bool, options: PaintOptions) {
         let w = self.pixmap.width();
         let h = self.pixmap.height();
         let mut mask = render_path_to_mask(path, w, h, even_odd, options.anti_alias);
@@ -225,11 +215,9 @@ impl RenderTarget for BitmapRenderTarget {
             clip_owned
                 .as_ref()
                 .and_then(|m| {
-                    let size = tiny_skia::IntSize::from_wh(
-                        self.pixmap.width(),
-                        self.pixmap.height(),
-                    )
-                    .unwrap_or(tiny_skia::IntSize::from_wh(1, 1).unwrap());
+                    let size =
+                        tiny_skia::IntSize::from_wh(self.pixmap.width(), self.pixmap.height())
+                            .unwrap_or(tiny_skia::IntSize::from_wh(1, 1).unwrap());
                     tiny_skia::Mask::from_vec(m.clone(), size)
                 })
                 .as_ref(),
@@ -270,11 +258,9 @@ impl RenderTarget for BitmapRenderTarget {
             clip_owned
                 .as_ref()
                 .and_then(|m| {
-                    let size = tiny_skia::IntSize::from_wh(
-                        self.pixmap.width(),
-                        self.pixmap.height(),
-                    )
-                    .unwrap_or(tiny_skia::IntSize::from_wh(1, 1).unwrap());
+                    let size =
+                        tiny_skia::IntSize::from_wh(self.pixmap.width(), self.pixmap.height())
+                            .unwrap_or(tiny_skia::IntSize::from_wh(1, 1).unwrap());
                     tiny_skia::Mask::from_vec(m.clone(), size)
                 })
                 .as_ref(),
@@ -382,8 +368,7 @@ impl RenderTarget for BitmapRenderTarget {
                     }
                     let mut eff = color;
                     eff.a = eff_alpha;
-                    pixels[idx] =
-                        blend_over_rgb(pixels[idx], eff, r, g, b, options.blend_mode);
+                    pixels[idx] = blend_over_rgb(pixels[idx], eff, r, g, b, options.blend_mode);
                 }
             }
         }
@@ -646,7 +631,12 @@ impl RenderTarget for HighDpiRenderTarget {
         self.inner.reset_clip()
     }
 
-    fn fill_path(&mut self, path: &crate::executor::Path, color: crate::color::Color, options: PaintOptions) {
+    fn fill_path(
+        &mut self,
+        path: &crate::executor::Path,
+        color: crate::color::Color,
+        options: PaintOptions,
+    ) {
         self.inner.fill_path(path, color, options)
     }
 
@@ -664,11 +654,21 @@ impl RenderTarget for HighDpiRenderTarget {
             .stroke_path(path, color, line_width, cap, join, miter_limit, options)
     }
 
-    fn draw_image(&mut self, image: &crate::image::Image, transform: &crate::executor::Matrix, options: PaintOptions) {
+    fn draw_image(
+        &mut self,
+        image: &crate::image::Image,
+        transform: &crate::executor::Matrix,
+        options: PaintOptions,
+    ) {
         self.inner.draw_image(image, transform, options)
     }
 
-    fn draw_glyph_bitmap(&mut self, bitmap: &crate::font::GlyphBitmap, color: crate::color::Color, options: PaintOptions) {
+    fn draw_glyph_bitmap(
+        &mut self,
+        bitmap: &crate::font::GlyphBitmap,
+        color: crate::color::Color,
+        options: PaintOptions,
+    ) {
         self.inner.draw_glyph_bitmap(bitmap, color, options)
     }
 }

@@ -338,4 +338,3 @@ mod tests {
         assert_eq!(hits[0].page_1_indexed, 2);
     }
 }
-

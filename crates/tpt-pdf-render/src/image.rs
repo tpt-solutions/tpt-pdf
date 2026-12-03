@@ -264,7 +264,9 @@ fn read_sample(data: &[u8], row_start: usize, index: usize, bpc: u8) -> u32 {
             let pos = row_start + bit_off / 8;
             let shift = 8 - bpc as usize - bit_off % 8;
             let mask = (1u32 << bpc) - 1;
-            data.get(pos).map(|&b| (b as u32 >> shift) & mask).unwrap_or(0)
+            data.get(pos)
+                .map(|&b| (b as u32 >> shift) & mask)
+                .unwrap_or(0)
         }
     }
 }

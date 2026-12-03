@@ -1141,6 +1141,23 @@ impl LibraryEntry {
     }
 }
 
+/// One text match found by [`DocumentLibrary::search_text`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibrarySearchHit {
+    pub path: PathBuf,
+    pub page_1_indexed: usize,
+    pub context: String,
+}
+
+/// Result of [`DocumentLibrary::search_text`]: the matches, plus the library
+/// entries that could not be opened, so the caller can say which files were
+/// skipped.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LibrarySearchReport {
+    pub hits: Vec<LibrarySearchHit>,
+    pub unreadable: Vec<PathBuf>,
+}
+
 /// Document library data model: favorites, tags, recent.
 #[derive(Debug, Default, Clone)]
 pub struct DocumentLibrary {
@@ -1150,6 +1167,29 @@ pub struct DocumentLibrary {
 impl DocumentLibrary {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Search the text of every library file (case-insensitive). Each file is
+    /// opened from disk; files that cannot be read are listed in
+    /// `unreadable` and do not stop the search.
+    pub fn search_text(&self, needle: &str) -> LibrarySearchReport {
+        let controller = crate::search::SearchController::new();
+        let mut report = LibrarySearchReport::default();
+        for entry in &self.entries {
+            match PdfDocument::load_from_file(&entry.path) {
+                Ok(doc) => {
+                    for hit in controller.search(&doc, needle) {
+                        report.hits.push(LibrarySearchHit {
+                            path: entry.path.clone(),
+                            page_1_indexed: hit.page_1_indexed,
+                            context: hit.context,
+                        });
+                    }
+                }
+                Err(_) => report.unreadable.push(entry.path.clone()),
+            }
+        }
+        report
     }
 
     pub fn add(&mut self, entry: LibraryEntry) {
@@ -1479,4 +1519,3 @@ mod tests {
         assert!(m.is_empty());
     }
 }
-

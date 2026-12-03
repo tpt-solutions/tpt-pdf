@@ -270,7 +270,13 @@ fn redact_verify_passes_and_text_is_gone() {
         "-o",
         &out_pdf,
     ]);
-    assert_eq!(code(&out), 0, "stdout: {} stderr: {}", stdout(&out), stderr(&out));
+    assert_eq!(
+        code(&out),
+        0,
+        "stdout: {} stderr: {}",
+        stdout(&out),
+        stderr(&out)
+    );
     let json: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("json output");
     assert_eq!(json["verified"], serde_json::Value::Bool(true));
     assert_eq!(json["text_remaining"].as_array().map(Vec::len), Some(0));

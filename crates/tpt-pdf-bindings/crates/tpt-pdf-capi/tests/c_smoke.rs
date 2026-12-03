@@ -63,10 +63,7 @@ extern "C" {
     fn tpt_pdf_builder_build(builder: *mut TptPdfPdfBuilder) -> *mut TptPdfPdfDocument;
     fn tpt_pdf_document_page_count(doc: *mut TptPdfPdfDocument) -> i64;
     fn tpt_pdf_document_save(doc: *mut TptPdfPdfDocument, out_len: *mut usize) -> *mut u8;
-    fn tpt_pdf_document_save_to_file(
-        doc: *mut TptPdfPdfDocument,
-        path: *const u8,
-    ) -> i32;
+    fn tpt_pdf_document_save_to_file(doc: *mut TptPdfPdfDocument, path: *const u8) -> i32;
     fn tpt_pdf_document_load(data: *const u8, len: usize) -> *mut TptPdfPdfDocument;
     fn tpt_pdf_document_free(doc: *mut TptPdfPdfDocument);
     fn tpt_pdf_buffer_free(ptr: *mut u8, len: usize);
@@ -102,15 +99,14 @@ fn c_abi_round_trip_smoke() {
         assert!(!version.is_empty());
 
         let builder = tpt_pdf_builder_new();
-        assert!(!builder.is_null(), "builder_new failed: {}", last_err_string());
-
-        let rc = tpt_pdf_builder_set_metadata(
-            builder,
-            b"Smoke".as_ptr(),
-            5,
-            b"tpt-pdf".as_ptr(),
-            7,
+        assert!(
+            !builder.is_null(),
+            "builder_new failed: {}",
+            last_err_string()
         );
+
+        let rc =
+            tpt_pdf_builder_set_metadata(builder, b"Smoke".as_ptr(), 5, b"tpt-pdf".as_ptr(), 7);
         assert_eq!(rc, 0, "set_metadata failed: {}", last_err_string());
 
         let page = tpt_pdf_page_builder_new();
@@ -153,10 +149,7 @@ fn c_abi_round_trip_smoke() {
         let tmp = std::env::temp_dir().join("tpt_pdf_capi_smoke.pdf");
         let path_str = tmp.to_string_lossy().into_owned();
         let path_bytes = std::ffi::CString::new(path_str.clone()).unwrap();
-        let rc = tpt_pdf_document_save_to_file(
-            reloaded,
-            path_bytes.as_ptr() as *const u8,
-        );
+        let rc = tpt_pdf_document_save_to_file(reloaded, path_bytes.as_ptr() as *const u8);
         assert_eq!(rc, 0, "save_to_file failed: {}", last_err_string());
         tpt_pdf_document_free(reloaded);
 

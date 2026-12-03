@@ -78,9 +78,7 @@ fn write_one(doc: &mut PdfDocument, a: &OverlayAnnotation) -> PdfResult<()> {
         // Blend mode lives in the appearance stream's ExtGState, so the
         // highlight needs an /AP /N form XObject to multiply over the page.
         let ap_id = inner.add_object(Object::Stream(highlight_appearance(
-            *rect,
-            *color_rgb,
-            *opacity,
+            *rect, *color_rgb, *opacity,
         )));
         let mut ap = Dictionary::new();
         ap.set("N", Object::Reference(ap_id));
@@ -253,9 +251,7 @@ fn highlight_appearance(rect: [f64; 4], color: [f32; 3], opacity: f32) -> lopdf:
     dict.set("Resources", Object::Dictionary(resources));
 
     let [r, g, b] = color;
-    let content = format!(
-        "q /GS gs {r:.4} {g:.4} {b:.4} rg {x1:.4} {y1:.4} {w:.4} {h:.4} re f Q"
-    );
+    let content = format!("q /GS gs {r:.4} {g:.4} {b:.4} rg {x1:.4} {y1:.4} {w:.4} {h:.4} re f Q");
     lopdf::Stream::new(dict, content.into_bytes())
 }
 

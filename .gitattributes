@@ -1,0 +1,4 @@
+# PDFs are binary. Without this, git's text detection can convert LF to CRLF
+# on Windows checkouts (core.autocrlf=true), which shifts the xref byte offsets
+# and breaks parsing ("invalid file trailer").
+*.pdf binary

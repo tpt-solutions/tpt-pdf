@@ -104,7 +104,7 @@ jobs:
           python-version: "3.12"
       - name: Python tests
         env:
-          TPT_PDF_CAPI_PATH: ${{ github.workspace }}/target/release
+          TPT_PDF_CAPI_PATH: ${{ github.workspace }}/target/release/libtpt_pdf_capi.so
         run: |
           cd crates/tpt-pdf-bindings/python
           if [ -d tpt_pdf/tests ]; then

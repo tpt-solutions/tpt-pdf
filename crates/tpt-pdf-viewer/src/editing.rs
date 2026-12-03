@@ -372,13 +372,15 @@ impl OverlayAnnotation {
         name: &str,
         author: Option<String>,
     ) -> Option<Self> {
-        STAMP_LIBRARY.contains(&name).then(|| OverlayAnnotation::Stamp {
-            page_1_indexed,
-            rect,
-            name: name.to_string(),
-            custom_image: None,
-            author,
-        })
+        STAMP_LIBRARY
+            .contains(&name)
+            .then(|| OverlayAnnotation::Stamp {
+                page_1_indexed,
+                rect,
+                name: name.to_string(),
+                custom_image: None,
+                author,
+            })
     }
 }
 
@@ -432,9 +434,7 @@ impl EditingOverlay {
     /// `index` is not a comment.
     pub fn set_comment_resolved(&mut self, index: usize, resolved: bool) -> bool {
         match self.annotations.get_mut(index) {
-            Some(OverlayAnnotation::Comment {
-                resolved: r, ..
-            }) => {
+            Some(OverlayAnnotation::Comment { resolved: r, .. }) => {
                 *r = resolved;
                 true
             }
@@ -1320,7 +1320,10 @@ fn fully_qualified_name(lo: &lopdf::Document, dict: &lopdf::Dictionary, partial:
         if let Ok(t) = pdict.get(b"T").and_then(|t| t.as_str()) {
             parts.push(String::from_utf8_lossy(t).into_owned());
         }
-        parent = pdict.get(b"Parent").ok().and_then(|p| p.as_reference().ok());
+        parent = pdict
+            .get(b"Parent")
+            .ok()
+            .and_then(|p| p.as_reference().ok());
     }
     parts.reverse();
     parts.join(".")
@@ -1346,7 +1349,11 @@ fn form_value_to_object(
     match value {
         FormValue::Text(s) | FormValue::Choice(s) => text_string(s),
         FormValue::Radio(s) => Object::Name(s.as_bytes().to_vec()),
-        FormValue::Checkbox(on) => Object::Name(if *on { b"Yes".to_vec() } else { b"Off".to_vec() }),
+        FormValue::Checkbox(on) => Object::Name(if *on {
+            b"Yes".to_vec()
+        } else {
+            b"Off".to_vec()
+        }),
         FormValue::ChoiceIndex(i) => {
             let opts: Vec<Object> = match dict.get(b"Opt").ok() {
                 Some(Object::Array(a)) => a.clone(),
@@ -1443,7 +1450,10 @@ mod form_writeback_tests {
         let mut filler = FormFiller::new();
         filler.set_text("email", "hi@example.com");
         let out = write_form_fields_to_pdf(&doc, &filler).unwrap();
-        assert_eq!(widget_value(&out, "email").as_deref(), Some("hi@example.com"));
+        assert_eq!(
+            widget_value(&out, "email").as_deref(),
+            Some("hi@example.com")
+        );
         // The input document is untouched.
         assert_eq!(widget_value(&doc, "email").as_deref(), Some("old"));
     }

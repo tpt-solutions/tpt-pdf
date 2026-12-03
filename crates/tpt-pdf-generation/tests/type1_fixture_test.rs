@@ -50,7 +50,10 @@ fn embed_type1_fixture_end_to_end() {
         .expect("ToUnicode reference");
     let cmap = stream_of(&doc, to_unicode_ref);
     let cmap_text = String::from_utf8_lossy(&cmap.content);
-    assert!(cmap_text.contains("beginbfchar"), "ToUnicode has no bfchar section");
+    assert!(
+        cmap_text.contains("beginbfchar"),
+        "ToUnicode has no bfchar section"
+    );
 
     // FontFile: Length1 + Length2 + Length3 must add up to the stream payload.
     let descriptor = dict_of(
@@ -122,7 +125,10 @@ fn embed_type1_fixture_end_to_end() {
     let reloaded_font = reloaded
         .get_object(handle.font)
         .expect("font object survives round trip");
-    assert!(reloaded_font.as_dict().is_ok(), "font object is a dictionary");
+    assert!(
+        reloaded_font.as_dict().is_ok(),
+        "font object is a dictionary"
+    );
 }
 
 fn dict_of(doc: &Document, id: (u32, u16)) -> &Dictionary {

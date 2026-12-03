@@ -17,8 +17,8 @@
 
 use tpt_pdf_render::color::{
     bradford_d65_to_d50, cal_rgb_to_xyz, lab_to_xyz_d50, srgb_gamma, srgb_inverse_gamma,
-    srgb_to_xyz_d65, xyz_d50_to_lab, xyz_d50_to_srgb, xyz_to_srgb, Color, ColorSpace,
-    IccProfile, TintFunction,
+    srgb_to_xyz_d65, xyz_d50_to_lab, xyz_d50_to_srgb, xyz_to_srgb, Color, ColorSpace, IccProfile,
+    TintFunction,
 };
 use tpt_pdf_render::{ImageDecoder, ImageFormat, ImageParams};
 
@@ -285,7 +285,11 @@ fn ccitt_decode_rejects_zero_dimensions() {
         .decode(&[], ImageFormat::CcittFax, &params)
         .expect_err("zero dim should fail");
     let msg = format!("{:?}", err);
-    assert!(msg.contains("CCITT") || msg.contains("width"), "msg: {}", msg);
+    assert!(
+        msg.contains("CCITT") || msg.contains("width"),
+        "msg: {}",
+        msg
+    );
 }
 
 #[test]
@@ -317,7 +321,9 @@ fn raw_decode_unpacks_1_2_4_bit_samples() {
         color_space: gray,
         ..Default::default()
     };
-    let img = decoder.decode(&[0b1010_0000], ImageFormat::Raw, &one).unwrap();
+    let img = decoder
+        .decode(&[0b1010_0000], ImageFormat::Raw, &one)
+        .unwrap();
     assert_eq!(img.data, vec![255, 0, 255]);
     // 2-bit, 2 pixels wide: 3,1 -> 255,85.
     let two = ImageParams {
@@ -327,7 +333,9 @@ fn raw_decode_unpacks_1_2_4_bit_samples() {
         color_space: gray,
         ..Default::default()
     };
-    let img = decoder.decode(&[0b1101_0000], ImageFormat::Raw, &two).unwrap();
+    let img = decoder
+        .decode(&[0b1101_0000], ImageFormat::Raw, &two)
+        .unwrap();
     assert_eq!(img.data, vec![255, 85]);
     // 4-bit, 2 pixels wide: 0xF, 0x0 -> 255, 0.
     let four = ImageParams {

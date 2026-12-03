@@ -96,7 +96,9 @@ fn can_render_page() {
 
     let non_white = bitmap
         .data
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| **px != [255, 255, 255, 255])
         .count();
     assert!(
@@ -154,7 +156,9 @@ fn renders_embedded_truetype_glyphs_when_a_system_font_is_available() {
 
     let has_blue_glyph_pixel = bitmap
         .data
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|px| px[2] > 180 && px[0] < 80 && px[1] < 80);
     assert!(
         has_blue_glyph_pixel,
@@ -295,7 +299,9 @@ fn stroke_ink_coverage(content: &[u8]) -> usize {
         .expect("render page");
     bitmap
         .data
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| px[0] < 200 || px[1] < 200 || px[2] < 200)
         .count()
 }
@@ -371,7 +377,10 @@ fn raster_is_deterministic_across_calls() {
     .expect("raster b");
     assert_eq!(a.width, b.width);
     assert_eq!(a.height, b.height);
-    assert_eq!(a.data, b.data, "identical inputs must produce identical output");
+    assert_eq!(
+        a.data, b.data,
+        "identical inputs must produce identical output"
+    );
 }
 
 #[test]
@@ -472,19 +481,23 @@ fn subset_then_render_keeps_target_codepoints() {
     let subset = tpt_pdf_render::subset_font_for_text(&bytes, "ABCDE").expect("subset");
     let subset_font = tpt_pdf_render::Font::from_bytes(subset).expect("parse subset");
     use tpt_pdf_render::{FontRenderer, GlyphId};
-    let renderer = FontRenderer::new(subset_font.clone()).with_subpixel(
-        tpt_pdf_render::SubpixelMode::Rgb,
-    );
+    let renderer =
+        FontRenderer::new(subset_font.clone()).with_subpixel(tpt_pdf_render::SubpixelMode::Rgb);
     let upm = subset_font.units_per_em();
     let scale = 24.0 / upm;
     let m = tpt_pdf_render::executor::Matrix::scale(scale, scale);
     for c in ['A', 'B', 'C', 'D', 'E'] {
-        let gid = subset_font.glyph_index(c).expect("subset retains codepoint");
+        let gid = subset_font
+            .glyph_index(c)
+            .expect("subset retains codepoint");
         let bmp = renderer
             .render_glyph(GlyphId(gid.0), &m)
             .expect("raster subset glyph")
             .expect("subset glyph has outline");
-        assert_eq!(bmp.channels, 3, "subpixel mode must produce 3-channel output");
+        assert_eq!(
+            bmp.channels, 3,
+            "subpixel mode must produce 3-channel output"
+        );
         assert!(bmp.data.iter().any(|c| *c > 0));
     }
 }

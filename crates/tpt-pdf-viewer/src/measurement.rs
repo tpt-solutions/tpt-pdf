@@ -1017,14 +1017,17 @@ impl<'a> AutoSnapper<'a> {
             let pts = vertices_of(&path.segments);
             for &v in &pts {
                 let d = dist2(v, click);
-                if d <= self.tolerance * self.tolerance && best_vertex.is_none_or(|(bd, _)| d < bd) {
+                if d <= self.tolerance * self.tolerance && best_vertex.is_none_or(|(bd, _)| d < bd)
+                {
                     best_vertex = Some((d, v));
                 }
             }
             for w in pts.windows(2) {
                 if let Some(p) = project_on_segment(click, w[0], w[1]) {
                     let d = dist2(p, click);
-                    if d <= self.tolerance * self.tolerance && best_online.is_none_or(|(bd, _)| d < bd) {
+                    if d <= self.tolerance * self.tolerance
+                        && best_online.is_none_or(|(bd, _)| d < bd)
+                    {
                         best_online = Some((d, p));
                     }
                 }
@@ -1118,7 +1121,9 @@ impl MeasurementController {
         let snapped = snapper
             .and_then(|s| s.snap(point))
             .map(|h| match h {
-                SnapHit::Vertex { user } | SnapHit::OnLine { user } | SnapHit::Intersection { user } => user,
+                SnapHit::Vertex { user }
+                | SnapHit::OnLine { user }
+                | SnapHit::Intersection { user } => user,
             })
             .unwrap_or(point);
         self.click(page_1_indexed, snapped)
@@ -1643,7 +1648,11 @@ pub struct ClosedPathHit {
 /// `MoveTo` invalidate the whole path. Clicks on an outline with no subpath
 /// containing the click measure the smallest subpath whose edge is within
 /// `tolerance`.
-pub fn closed_path_at(geom: &PageGeometry, click: [f64; 2], tolerance: f64) -> Option<ClosedPathHit> {
+pub fn closed_path_at(
+    geom: &PageGeometry,
+    click: [f64; 2],
+    tolerance: f64,
+) -> Option<ClosedPathHit> {
     let mut best: Option<(f64, ClosedPathHit)> = None;
     for path in &geom.paths {
         let filled = match path.kind {
@@ -1840,7 +1849,9 @@ impl SubpathBuilder {
         let last = self.pts[self.pts.len() - 1];
         let closed = filled || self.close_cmd || dist2(first, last) <= f64::EPSILON;
         let signed_area = shoelace_area(&self.pts);
-        let perimeter = polygon_edges(&self.pts).map(|(a, b)| dist2(a, b).sqrt()).sum();
+        let perimeter = polygon_edges(&self.pts)
+            .map(|(a, b)| dist2(a, b).sqrt())
+            .sum();
         Subpath {
             pts: self.pts,
             curved: self.curved,
@@ -1878,7 +1889,8 @@ fn parse_subpaths(segments: &[PathSegment], filled: bool) -> Option<Vec<Subpath>
                 let p2 = [x2 as f64, y2 as f64];
                 let p3 = [x3 as f64, y3 as f64];
                 for i in 1..=CURVE_CHORDS {
-                    b.pts.push(cubic_point(p0, p1, p2, p3, i as f64 / CURVE_CHORDS as f64));
+                    b.pts
+                        .push(cubic_point(p0, p1, p2, p3, i as f64 / CURVE_CHORDS as f64));
                 }
                 b.curved = true;
             }
@@ -1920,11 +1932,15 @@ fn resolve_click(
         // subpath whose edge is within tolerance, as a single boundary.
         let near = |i: usize| {
             polygon_edges(&subpaths[i].pts).any(|(a, b)| {
-                project_on_segment(click, a, b).is_some_and(|p| dist2(p, click) <= tolerance * tolerance)
+                project_on_segment(click, a, b)
+                    .is_some_and(|p| dist2(p, click) <= tolerance * tolerance)
             })
         };
         let i = (0..subpaths.len()).filter(|&i| near(i)).min_by(|&a, &b| {
-            subpaths[a].signed_area.abs().total_cmp(&subpaths[b].signed_area.abs())
+            subpaths[a]
+                .signed_area
+                .abs()
+                .total_cmp(&subpaths[b].signed_area.abs())
         })?;
         let s = &subpaths[i];
         let area = s.signed_area.abs();
@@ -1947,7 +1963,12 @@ fn resolve_click(
 
     // Innermost first, so chain[k..] are the subpaths enclosing chain[k].
     let mut chain = containing;
-    chain.sort_by(|&a, &b| subpaths[a].signed_area.abs().total_cmp(&subpaths[b].signed_area.abs()));
+    chain.sort_by(|&a, &b| {
+        subpaths[a]
+            .signed_area
+            .abs()
+            .total_cmp(&subpaths[b].signed_area.abs())
+    });
 
     let fill_of = |winding: i64, count: usize| {
         if even_odd {
@@ -1959,9 +1980,9 @@ fn resolve_click(
     // Filled status just inside chain[k]. status_in[len] is outside everything.
     let status_in: Vec<bool> = (0..=chain.len())
         .map(|k| {
-            let (w, n) = chain[k..]
-                .iter()
-                .fold((0i64, 0usize), |(w, n), &i| (w + subpaths[i].winding(), n + 1));
+            let (w, n) = chain[k..].iter().fold((0i64, 0usize), |(w, n), &i| {
+                (w + subpaths[i].winding(), n + 1)
+            });
             fill_of(w, n)
         })
         .collect();
@@ -2096,7 +2117,13 @@ mod closed_path_tests {
         }
     }
 
-    fn rect_path(kind: GeometryKind, x0: f32, y0: f32, x1: f32, y1: f32) -> tpt_pdf_render::GeometryPath {
+    fn rect_path(
+        kind: GeometryKind,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+    ) -> tpt_pdf_render::GeometryPath {
         tpt_pdf_render::GeometryPath {
             segments: vec![
                 PathSegment::MoveTo(x0, y0),
@@ -2175,7 +2202,11 @@ mod closed_path_tests {
         let n = (4 * CURVE_CHORDS) as f64;
         let area = 0.5 * n * r * r * (2.0 * std::f64::consts::PI / n).sin();
         let perimeter = n * 2.0 * r * (std::f64::consts::PI / n).sin();
-        assert!((hit.area_points_sq / area - 1.0).abs() < 1e-3, "area {}", hit.area_points_sq);
+        assert!(
+            (hit.area_points_sq / area - 1.0).abs() < 1e-3,
+            "area {}",
+            hit.area_points_sq
+        );
         assert!(
             (hit.perimeter_points / perimeter - 1.0).abs() < 1e-3,
             "perimeter {}",
@@ -2329,29 +2360,75 @@ mod closed_path_tests {
             even_odd: false,
             color: None,
         }]);
-        assert_eq!(closed_path_at(&g, [5.0, 5.0], 1.0).unwrap().unsupported, None);
-        assert_eq!(closed_path_at(&g, [25.0, 22.0], 1.0).unwrap().unsupported, None);
+        assert_eq!(
+            closed_path_at(&g, [5.0, 5.0], 1.0).unwrap().unsupported,
+            None
+        );
+        assert_eq!(
+            closed_path_at(&g, [25.0, 22.0], 1.0).unwrap().unsupported,
+            None
+        );
     }
 
     #[test]
     fn segment_conflict_rules() {
         // Proper crossing.
-        assert!(segments_conflict([0.0, 0.0], [10.0, 10.0], [0.0, 10.0], [10.0, 0.0]));
+        assert!(segments_conflict(
+            [0.0, 0.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+            [10.0, 0.0]
+        ));
         // Endpoint of one lies on the interior of the other (T touch): contact
         // at a single point is not a crossing.
-        assert!(!segments_conflict([0.0, 0.0], [10.0, 0.0], [5.0, 0.0], [5.0, 5.0]));
+        assert!(!segments_conflict(
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [5.0, 0.0],
+            [5.0, 5.0]
+        ));
         // Same contact from the other side of the line.
-        assert!(!segments_conflict([0.0, 0.0], [10.0, 0.0], [5.0, -5.0], [5.0, 0.0]));
+        assert!(!segments_conflict(
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [5.0, -5.0],
+            [5.0, 0.0]
+        ));
         // Two segments that cross strictly inside both: a proper crossing.
-        assert!(segments_conflict([0.0, 0.0], [10.0, 0.0], [5.0, -5.0], [5.0, 5.0]));
+        assert!(segments_conflict(
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [5.0, -5.0],
+            [5.0, 5.0]
+        ));
         // Collinear overlap over positive length.
-        assert!(segments_conflict([0.0, 0.0], [10.0, 0.0], [5.0, 0.0], [20.0, 0.0]));
+        assert!(segments_conflict(
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [5.0, 0.0],
+            [20.0, 0.0]
+        ));
         // Collinear, end to end: touching at a single point only.
-        assert!(!segments_conflict([0.0, 0.0], [10.0, 0.0], [10.0, 0.0], [20.0, 0.0]));
+        assert!(!segments_conflict(
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 0.0],
+            [20.0, 0.0]
+        ));
         // Shared endpoint with a non-collinear angle.
-        assert!(!segments_conflict([0.0, 0.0], [10.0, 0.0], [0.0, 0.0], [0.0, 10.0]));
+        assert!(!segments_conflict(
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 10.0]
+        ));
         // Parallel, separated.
-        assert!(!segments_conflict([0.0, 0.0], [10.0, 0.0], [0.0, 1.0], [10.0, 1.0]));
+        assert!(!segments_conflict(
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [0.0, 1.0],
+            [10.0, 1.0]
+        ));
     }
 
     fn fill_path(segments: Vec<PathSegment>) -> tpt_pdf_render::GeometryPath {
@@ -2384,7 +2461,12 @@ mod closed_path_tests {
         let touching = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [50.0, 0.0]];
         assert!(!self_intersects(&touching));
         // A real bow-tie crosses at (5, 5).
-        assert!(self_intersects(&[[0.0, 0.0], [10.0, 10.0], [10.0, 0.0], [0.0, 10.0]]));
+        assert!(self_intersects(&[
+            [0.0, 0.0],
+            [10.0, 10.0],
+            [10.0, 0.0],
+            [0.0, 10.0]
+        ]));
     }
 
     #[test]

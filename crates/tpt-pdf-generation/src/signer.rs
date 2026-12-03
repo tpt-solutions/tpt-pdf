@@ -245,7 +245,8 @@ impl DigitalSigner {
         *self
             .last_signed_pdf
             .lock()
-            .map_err(|e| crate::PdfError::Generation(format!("lock: {}", e)))? = Some(bytes.clone());
+            .map_err(|e| crate::PdfError::Generation(format!("lock: {}", e)))? =
+            Some(bytes.clone());
         doc.inner = Some(
             lopdf::Document::load_mem(&bytes)
                 .map_err(|e| crate::PdfError::Generation(format!("reload signed PDF: {e}")))?,
@@ -262,7 +263,11 @@ impl DigitalSigner {
     /// No trust chain is checked: the certificate is not validated against
     /// any root, so self-signed signatures report valid when they are
     /// intact.
-    pub fn verify_bytes(&self, pdf_bytes: &[u8], doc: &PdfDocument) -> crate::PdfResult<SignatureStatus> {
+    pub fn verify_bytes(
+        &self,
+        pdf_bytes: &[u8],
+        doc: &PdfDocument,
+    ) -> crate::PdfResult<SignatureStatus> {
         let details = signatures::collect_signatures(pdf_bytes, doc)?;
         let chosen = details
             .iter()
@@ -297,11 +302,18 @@ impl DigitalSigner {
 /// Add `field_id` to `/AcroForm /Fields` and `/SigFields`, creating the
 /// AcroForm if the catalog has none. Indirect AcroForm/Fields are updated in
 /// place; direct ones are replaced.
-fn register_signature_field(inner: &mut lopdf::Document, field_id: (u32, u16)) -> crate::PdfResult<()> {
+fn register_signature_field(
+    inner: &mut lopdf::Document,
+    field_id: (u32, u16),
+) -> crate::PdfResult<()> {
     let catalog_id = crate::compliance::find_catalog_id(inner)?;
     let acro_ref = match inner.get_object(catalog_id) {
         Ok(Object::Dictionary(d)) => d.get(b"AcroForm").ok().cloned(),
-        _ => return Err(crate::PdfError::Generation("catalog not a dictionary".into())),
+        _ => {
+            return Err(crate::PdfError::Generation(
+                "catalog not a dictionary".into(),
+            ))
+        }
     };
 
     let mut acro = match &acro_ref {
@@ -507,10 +519,7 @@ fn build_self_signed_cert(key: &SigningKey, common_name: &str) -> crate::PdfResu
         &der::integer_be(&serial),
         &alg_id,
         &name, // issuer (self-signed)
-        &der::sequence(&[
-            &der::utc_time(now),
-            &der::utc_time(not_after),
-        ]),
+        &der::sequence(&[&der::utc_time(now), &der::utc_time(not_after)]),
         &name, // subject
         &spki,
         &der::tlv(0xA3, &extensions),

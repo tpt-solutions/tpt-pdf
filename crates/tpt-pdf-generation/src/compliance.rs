@@ -163,7 +163,10 @@ impl PdfAValidator {
         inner.max_id += 1;
         inner.objects.insert(oi_id, Object::Dictionary(oi));
         if let Some(Object::Dictionary(d)) = inner.objects.get_mut(&catalog_id) {
-            d.set(b"OutputIntents", Object::Array(vec![Object::Reference(oi_id)]));
+            d.set(
+                b"OutputIntents",
+                Object::Array(vec![Object::Reference(oi_id)]),
+            );
         }
         Ok(())
     }
@@ -184,7 +187,10 @@ fn inject_pdfaid_xmp(xml: &str, part: u32, conformance: &str) -> String {
         }
     }
     let part_tag = format!(r#"<pdfaid:part>{}</pdfaid:part>"#, part);
-    let conf_tag = format!(r#"<pdfaid:conformance>{}</pdfaid:conformance>"#, conformance);
+    let conf_tag = format!(
+        r#"<pdfaid:conformance>{}</pdfaid:conformance>"#,
+        conformance
+    );
     // Replace existing tags if present; otherwise insert before </x:xmpmeta>.
     out = replace_or_insert_tag(&out, "pdfaid:part", &part_tag);
     out = replace_or_insert_tag(&out, "pdfaid:conformance", &conf_tag);
@@ -331,16 +337,13 @@ impl PdfUAValidator {
         }
         // Inject pdfuaid:part into the metadata stream so verifiers can see
         // the UA identifier.
-        let meta_ref = inner
-            .objects
-            .get(&catalog_obj_id)
-            .and_then(|o| {
-                if let Object::Dictionary(d) = o {
-                    d.get(b"Metadata").ok().and_then(|m| m.as_reference().ok())
-                } else {
-                    None
-                }
-            });
+        let meta_ref = inner.objects.get(&catalog_obj_id).and_then(|o| {
+            if let Object::Dictionary(d) = o {
+                d.get(b"Metadata").ok().and_then(|m| m.as_reference().ok())
+            } else {
+                None
+            }
+        });
         if let Some(meta_ref) = meta_ref {
             if let Some(Object::Stream(s)) = inner.objects.get_mut(&meta_ref) {
                 let xml = std::str::from_utf8(&s.content).unwrap_or("").to_string();
@@ -636,9 +639,8 @@ fn check_fonts_embedded(
                 }
             }
             let Some(desc) = desc else { continue };
-            let has_program = desc.has(b"FontFile")
-                || desc.has(b"FontFile2")
-                || desc.has(b"FontFile3");
+            let has_program =
+                desc.has(b"FontFile") || desc.has(b"FontFile2") || desc.has(b"FontFile3");
             let label = base_font
                 .as_deref()
                 .and_then(|n| std::str::from_utf8(n).ok())
@@ -801,10 +803,7 @@ fn check_embedded_files(
     if has_embedded {
         match conformance {
             PdfAConformance::PdfA1A | PdfAConformance::PdfA1B => {
-                report.add_error(
-                    "E_PDFA_EMBEDDED_FILES",
-                    "PDF/A-1 forbids embedded files",
-                );
+                report.add_error("E_PDFA_EMBEDDED_FILES", "PDF/A-1 forbids embedded files");
             }
             _ => {
                 report.add_warning(
@@ -913,7 +912,7 @@ pub(crate) fn srgb_icc_profile() -> Vec<u8> {
     out.extend_from_slice(b"mntr"); // device class: display
     out.extend_from_slice(b"RGB "); // colour space
     out.extend_from_slice(b"XYZ "); // profile connection space
-    // Creation date 2000-01-01 00:00:00 (fixed for reproducible output).
+                                    // Creation date 2000-01-01 00:00:00 (fixed for reproducible output).
     out.extend_from_slice(&[0x07, 0xD0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0]);
     out.extend_from_slice(b"acsp"); // file signature
     out.extend_from_slice(&[0u8; 4]); // primary platform
@@ -956,7 +955,11 @@ mod icc_tests {
     fn srgb_profile_has_valid_header_and_tag_table() {
         let profile = srgb_icc_profile();
         assert!(profile.len() > 128);
-        assert_eq!(u32_at(&profile, 0) as usize, profile.len(), "header size field");
+        assert_eq!(
+            u32_at(&profile, 0) as usize,
+            profile.len(),
+            "header size field"
+        );
         assert_eq!(&profile[12..16], b"mntr", "device class");
         assert_eq!(&profile[16..20], b"RGB ", "colour space");
         assert_eq!(&profile[20..24], b"XYZ ", "PCS");
@@ -974,7 +977,9 @@ mod icc_tests {
             assert!(offset + size <= profile.len(), "tag data in bounds");
             sigs.push(String::from_utf8_lossy(sig).into_owned());
         }
-        for required in ["desc", "cprt", "wtpt", "rXYZ", "gXYZ", "bXYZ", "rTRC", "gTRC", "bTRC"] {
+        for required in [
+            "desc", "cprt", "wtpt", "rXYZ", "gXYZ", "bXYZ", "rTRC", "gTRC", "bTRC",
+        ] {
             assert!(sigs.iter().any(|s| s == required), "missing tag {required}");
         }
     }

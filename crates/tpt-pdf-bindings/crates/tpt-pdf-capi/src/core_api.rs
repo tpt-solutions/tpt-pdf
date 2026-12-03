@@ -11,10 +11,7 @@ use crate::{run_ffi, slice_to_c_buffer, write_err, DocumentInner, PdfDocument};
 /// `data` is borrowed for the duration of the call; the returned
 /// `PdfDocument*` owns its own copy of the parsed document.
 #[no_mangle]
-pub unsafe extern "C" fn tpt_pdf_document_load(
-    data: *const u8,
-    len: usize,
-) -> *mut PdfDocument {
+pub unsafe extern "C" fn tpt_pdf_document_load(data: *const u8, len: usize) -> *mut PdfDocument {
     run_ffi(|slot| {
         if data.is_null() && len > 0 {
             write_err(slot, b"null data pointer with non-zero length".to_vec());
@@ -127,9 +124,7 @@ pub unsafe extern "C" fn tpt_pdf_document_page_media_box(
 /// the caller must inspect [`crate::tpt_pdf_last_error_message`] for
 /// details.
 #[no_mangle]
-pub unsafe extern "C" fn tpt_pdf_document_load_from_file(
-    path: *const u8,
-) -> *mut PdfDocument {
+pub unsafe extern "C" fn tpt_pdf_document_load_from_file(path: *const u8) -> *mut PdfDocument {
     run_ffi(|slot| {
         if path.is_null() {
             write_err(slot, b"null path".to_vec());
@@ -186,7 +181,8 @@ pub unsafe extern "C" fn tpt_pdf_document_save_to_file(
             write_err(slot, format!("open {path_str} failed: {e}").into_bytes());
             ErrorCode::Io
         })?;
-        (*(doc as *mut DocumentInner)).0
+        (*(doc as *mut DocumentInner))
+            .0
             .save(&mut file)
             .map_err(|e| {
                 write_err(slot, format!("save failed: {e}").into_bytes());

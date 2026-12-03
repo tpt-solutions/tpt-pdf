@@ -28,10 +28,7 @@ pub struct Outline {
     pub segments: Vec<OutlineSegment>,
 }
 
-pub fn interpret_cff_charstring(
-    charstring: &[u8],
-    glyph_to_device: &Matrix,
-) -> Option<Outline> {
+pub fn interpret_cff_charstring(charstring: &[u8], glyph_to_device: &Matrix) -> Option<Outline> {
     let mut out = Outline::default();
     let mut stack: Vec<f32> = Vec::new();
     let mut i = 0;
@@ -96,8 +93,7 @@ pub fn interpret_cff_charstring(
                     let dy = pop_num(&mut stack)?;
                     last_x += dx;
                     last_y += dy;
-                    out.segments
-                        .push(OutlineSegment::LineTo(last_x, last_y));
+                    out.segments.push(OutlineSegment::LineTo(last_x, last_y));
                 }
                 stack.clear();
             }
@@ -110,8 +106,7 @@ pub fn interpret_cff_charstring(
                         let dx = pop_num(&mut stack)?;
                         last_x += dx;
                         last_y += dy;
-                        out.segments
-                            .push(OutlineSegment::LineTo(last_x, last_y));
+                        out.segments.push(OutlineSegment::LineTo(last_x, last_y));
                     }
                 }
                 stack.clear();
@@ -125,8 +120,7 @@ pub fn interpret_cff_charstring(
                         let dy = pop_num(&mut stack)?;
                         last_x += dx;
                         last_y += dy;
-                        out.segments
-                            .push(OutlineSegment::LineTo(last_x, last_y));
+                        out.segments.push(OutlineSegment::LineTo(last_x, last_y));
                     }
                 }
                 stack.clear();
@@ -213,8 +207,7 @@ pub fn interpret_cff_charstring(
                 let dy = pop_num(&mut stack)?;
                 last_x += dx;
                 last_y += dy;
-                out.segments
-                    .push(OutlineSegment::LineTo(last_x, last_y));
+                out.segments.push(OutlineSegment::LineTo(last_x, last_y));
                 stack.clear();
             }
             25 => {
@@ -224,8 +217,7 @@ pub fn interpret_cff_charstring(
                     let dy = pop_num(&mut stack)?;
                     last_x += dx;
                     last_y += dy;
-                    out.segments
-                        .push(OutlineSegment::LineTo(last_x, last_y));
+                    out.segments.push(OutlineSegment::LineTo(last_x, last_y));
                 }
                 let dx1 = pop_num(&mut stack)?;
                 let dy1 = pop_num(&mut stack)?;

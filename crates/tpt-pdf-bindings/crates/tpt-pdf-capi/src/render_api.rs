@@ -22,7 +22,10 @@ pub unsafe extern "C" fn tpt_pdf_document_render_page_bitmap(
             return Err(ErrorCode::InvalidArgument);
         }
         if !(1.0..=2400.0).contains(&dpi) {
-            write_err(slot, format!("dpi {dpi} out of range [1, 2400]").into_bytes());
+            write_err(
+                slot,
+                format!("dpi {dpi} out of range [1, 2400]").into_bytes(),
+            );
             return Err(ErrorCode::InvalidArgument);
         }
         let doc_ref = &(*(doc as *mut DocumentInner)).0;
@@ -30,12 +33,12 @@ pub unsafe extern "C" fn tpt_pdf_document_render_page_bitmap(
             write_err(slot, format!("get_page failed: {e}").into_bytes());
             ErrorCode::Parse
         })?;
-        let bitmap: Bitmap = PageRenderer::new().render_to_bitmap(doc_ref, &page, dpi).map_err(
-            |e| {
+        let bitmap: Bitmap = PageRenderer::new()
+            .render_to_bitmap(doc_ref, &page, dpi)
+            .map_err(|e| {
                 write_err(slot, format!("render failed: {e}").into_bytes());
                 ErrorCode::Render
-            },
-        )?;
+            })?;
         let (data_ptr, data_len) = slice_to_c_buffer(&bitmap.data);
         let handle = Box::new(PdfBitmap {
             width: bitmap.width,
@@ -66,7 +69,10 @@ pub unsafe extern "C" fn tpt_pdf_document_render_page_png(
             return Err(ErrorCode::InvalidArgument);
         }
         if !(1.0..=2400.0).contains(&dpi) {
-            write_err(slot, format!("dpi {dpi} out of range [1, 2400]").into_bytes());
+            write_err(
+                slot,
+                format!("dpi {dpi} out of range [1, 2400]").into_bytes(),
+            );
             return Err(ErrorCode::InvalidArgument);
         }
         let doc_ref = &(*(doc as *mut DocumentInner)).0;

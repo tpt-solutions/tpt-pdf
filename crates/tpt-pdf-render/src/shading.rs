@@ -64,7 +64,10 @@ pub fn render_shading(
         _ => return None,
     }?;
 
-    let (w, h) = (pixels.len() as u32, pixels.first().map(|r| r.len()).unwrap_or(0) as u32);
+    let (w, h) = (
+        pixels.len() as u32,
+        pixels.first().map(|r| r.len()).unwrap_or(0) as u32,
+    );
     let mut data = Vec::with_capacity((w * h * 4) as usize);
     for row in pixels {
         for px in row {
@@ -100,10 +103,8 @@ fn sample_axial(
     let y1 = number(&coords[3]);
     let c0 = color_from_components(dict.get(b"C0").ok()?, color_space)?;
     let c1 = color_from_components(dict.get(b"C1").ok()?, color_space)?;
-    let (w, h, sx0, sy0, sx1, sy1) = sample_box(
-        bbox,
-        [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)],
-    );
+    let (w, h, sx0, sy0, sx1, sy1) =
+        sample_box(bbox, [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]);
     let dx = sx1 - sx0;
     let dy = sy1 - sy0;
     let len_sq = dx * dx + dy * dy;
@@ -197,12 +198,7 @@ fn sample_function(
             if a.len() < 4 {
                 None
             } else {
-                Some([
-                    number(&a[0]),
-                    number(&a[1]),
-                    number(&a[2]),
-                    number(&a[3]),
-                ])
+                Some([number(&a[0]), number(&a[1]), number(&a[2]), number(&a[3])])
             }
         })
         .unwrap_or([0.0, 0.0, 1.0, 1.0]);
@@ -284,7 +280,12 @@ fn parse_bbox(o: Option<&Object>) -> Option<(f64, f64, f64, f64)> {
     if arr.len() < 4 {
         return None;
     }
-    Some((number(&arr[0]), number(&arr[1]), number(&arr[2]), number(&arr[3])))
+    Some((
+        number(&arr[0]),
+        number(&arr[1]),
+        number(&arr[2]),
+        number(&arr[3]),
+    ))
 }
 
 fn number(o: &Object) -> f64 {
@@ -501,7 +502,12 @@ fn shading_bbox(
     let coords = dict.get(b"Coords").ok()?.as_array().ok()?;
     let xs: Vec<f64> = coords
         .iter()
-        .filter_map(|o| o.as_f32().ok().map(|v| v as f64).or_else(|| o.as_i64().ok().map(|v| v as f64)))
+        .filter_map(|o| {
+            o.as_f32()
+                .ok()
+                .map(|v| v as f64)
+                .or_else(|| o.as_i64().ok().map(|v| v as f64))
+        })
         .collect();
     if xs.len() >= 4 {
         Some((xs[0], xs[1], xs[2], xs[3]))

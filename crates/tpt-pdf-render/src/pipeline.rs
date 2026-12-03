@@ -94,11 +94,11 @@ impl PathTessellator {
         let mut buffers: lyon_tessellation::VertexBuffers<[f32; 2], u32> =
             lyon_tessellation::VertexBuffers::new();
         {
-            let mut builder = lyon_tessellation::BuffersBuilder::new(
-                &mut buffers,
-                FillCtor,
-            );
-            if tess.tessellate_path(&lyon_path, &opts, &mut builder).is_err() {
+            let mut builder = lyon_tessellation::BuffersBuilder::new(&mut buffers, FillCtor);
+            if tess
+                .tessellate_path(&lyon_path, &opts, &mut builder)
+                .is_err()
+            {
                 return Vec::new();
             }
         }
@@ -118,11 +118,11 @@ impl PathTessellator {
         let mut buffers: lyon_tessellation::VertexBuffers<[f32; 2], u32> =
             lyon_tessellation::VertexBuffers::new();
         {
-            let mut builder = lyon_tessellation::BuffersBuilder::new(
-                &mut buffers,
-                StrokeCtor,
-            );
-            if tess.tessellate_path(&lyon_path, &opts, &mut builder).is_err() {
+            let mut builder = lyon_tessellation::BuffersBuilder::new(&mut buffers, StrokeCtor);
+            if tess
+                .tessellate_path(&lyon_path, &opts, &mut builder)
+                .is_err()
+            {
                 return Vec::new();
             }
         }
@@ -178,11 +178,7 @@ fn pdf_path_to_lyon(path: &Path) -> Option<lyon_path::Path> {
                 builder.line_to(lyon_point(x, y));
             }
             crate::executor::PathSegment::CubicTo(x1, y1, x2, y2, x3, y3) => {
-                builder.cubic_bezier_to(
-                    lyon_point(x1, y1),
-                    lyon_point(x2, y2),
-                    lyon_point(x3, y3),
-                );
+                builder.cubic_bezier_to(lyon_point(x1, y1), lyon_point(x2, y2), lyon_point(x3, y3));
             }
             crate::executor::PathSegment::Close => {
                 if open {
@@ -246,13 +242,19 @@ impl Rasterizer {
                     if c <= 0.0 {
                         continue;
                     }
-                    blend_pixel(target, px as u32, py as u32, tri.color, c, BlendMode::Normal);
+                    blend_pixel(
+                        target,
+                        px as u32,
+                        py as u32,
+                        tri.color,
+                        c,
+                        BlendMode::Normal,
+                    );
                 }
             }
         }
         Ok(())
     }
-
 }
 
 /// Functional subset of PDF blend modes per Phase 4 scope.
@@ -301,24 +303,14 @@ pub struct Blender;
 impl Blender {
     /// Composites `src` (in straight RGBA) onto `dst` (in straight RGBA) with
     /// the given mode and opacity, returning the new straight-RGBA pixel.
-    pub fn blend(
-        &self,
-        dst: [f32; 4],
-        src: [f32; 4],
-        mode: BlendMode,
-        opacity: f64,
-    ) -> [f32; 4] {
+    pub fn blend(&self, dst: [f32; 4], src: [f32; 4], mode: BlendMode, opacity: f64) -> [f32; 4] {
         let sa = (src[3] as f64 * opacity).clamp(0.0, 1.0);
         if sa <= 0.0 {
             return dst;
         }
         let blended_rgb = match mode {
             BlendMode::Normal => [src[0], src[1], src[2]],
-            BlendMode::Multiply => [
-                dst[0] * src[0],
-                dst[1] * src[1],
-                dst[2] * src[2],
-            ],
+            BlendMode::Multiply => [dst[0] * src[0], dst[1] * src[1], dst[2] * src[2]],
             BlendMode::Screen => [
                 1.0 - (1.0 - dst[0]) * (1.0 - src[0]),
                 1.0 - (1.0 - dst[1]) * (1.0 - src[1]),
@@ -329,16 +321,8 @@ impl Blender {
                 overlay_channel(dst[1], src[1]),
                 overlay_channel(dst[2], src[2]),
             ],
-            BlendMode::Darken => [
-                dst[0].min(src[0]),
-                dst[1].min(src[1]),
-                dst[2].min(src[2]),
-            ],
-            BlendMode::Lighten => [
-                dst[0].max(src[0]),
-                dst[1].max(src[1]),
-                dst[2].max(src[2]),
-            ],
+            BlendMode::Darken => [dst[0].min(src[0]), dst[1].min(src[1]), dst[2].min(src[2])],
+            BlendMode::Lighten => [dst[0].max(src[0]), dst[1].max(src[1]), dst[2].max(src[2])],
         };
         let inv = 1.0 - sa;
         [
@@ -368,7 +352,14 @@ fn min_max3(a: f32, b: f32, c: f32) -> (f32, f32) {
     (mn, mx)
 }
 
-fn blend_pixel(target: &mut Bitmap, px: u32, py: u32, color: Color, coverage: f32, mode: BlendMode) {
+fn blend_pixel(
+    target: &mut Bitmap,
+    px: u32,
+    py: u32,
+    color: Color,
+    coverage: f32,
+    mode: BlendMode,
+) {
     let idx = ((py * target.width + px) * 4) as usize;
     let dst = [
         target.data[idx] as f32 / 255.0,

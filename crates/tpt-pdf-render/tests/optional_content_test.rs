@@ -56,7 +56,13 @@ fn render(content: &[u8], config: Config) -> Bitmap {
         (name("LM"), Object::Reference(m)),
     ]);
     let resources = Dictionary::from_iter(vec![
-        (name("Font"), Object::Dictionary(Dictionary::from_iter(vec![(name("F1"), Object::Dictionary(font))]))),
+        (
+            name("Font"),
+            Object::Dictionary(Dictionary::from_iter(vec![(
+                name("F1"),
+                Object::Dictionary(font),
+            )])),
+        ),
         (name("Properties"), Object::Dictionary(properties)),
     ]);
 
@@ -170,8 +176,15 @@ const TWO_LAYER_RECTS: &[u8] = b"/OC /LA BDC 1 0 0 rg 10 10 30 30 re f EMC \
 fn hidden_layer_rectangle_is_not_painted() {
     // Device y = 100 - user y, so user y 10..40 is device rows 60..90.
     let bmp = render(TWO_LAYER_RECTS, Config::OffList);
-    assert!(count_in_rows(&bmp, 60..90, is_red) > 500, "visible layer must paint");
-    assert_eq!(count_in_rows(&bmp, 60..90, is_blue), 0, "hidden layer must not paint");
+    assert!(
+        count_in_rows(&bmp, 60..90, is_red) > 500,
+        "visible layer must paint"
+    );
+    assert_eq!(
+        count_in_rows(&bmp, 60..90, is_blue),
+        0,
+        "hidden layer must not paint"
+    );
 }
 
 #[test]
@@ -180,8 +193,15 @@ fn hidden_layer_text_is_not_painted() {
     let content = b"/OC /LA BDC BT /F1 24 Tf 5 60 Td (VISIBLE) Tj ET EMC \
           /OC /LB BDC BT /F1 24 Tf 5 20 Td (HIDDEN) Tj ET EMC";
     let bmp = render(content, Config::OffList);
-    assert!(count_in_rows(&bmp, 15..50, is_ink) > 20, "visible text must paint");
-    assert_eq!(count_in_rows(&bmp, 55..100, is_ink), 0, "hidden text must not paint");
+    assert!(
+        count_in_rows(&bmp, 15..50, is_ink) > 20,
+        "visible text must paint"
+    );
+    assert_eq!(
+        count_in_rows(&bmp, 55..100, is_ink),
+        0,
+        "hidden text must not paint"
+    );
 }
 
 #[test]
@@ -190,10 +210,19 @@ fn state_operators_inside_hidden_block_still_apply() {
     // block has no colour of its own, so it must inherit blue.
     let content = b"/OC /LB BDC 0 0 1 rg 0 0 1 1 re f EMC 10 10 20 20 re f";
     let bmp = render(content, Config::OffList);
-    assert!(is_blue(pixel(&bmp, 20, 80)), "colour set in hidden block must persist");
-    assert!(count_in_rows(&bmp, 70..90, is_blue) > 300, "later rectangle must paint");
+    assert!(
+        is_blue(pixel(&bmp, 20, 80)),
+        "colour set in hidden block must persist"
+    );
+    assert!(
+        count_in_rows(&bmp, 70..90, is_blue) > 300,
+        "later rectangle must paint"
+    );
     // The hidden 1x1 rectangle sits at user (0,0), i.e. device pixel (0, 99).
-    assert!(!is_blue(pixel(&bmp, 0, 99)), "hidden rectangle must not paint");
+    assert!(
+        !is_blue(pixel(&bmp, 0, 99)),
+        "hidden rectangle must not paint"
+    );
 }
 
 #[test]
@@ -201,8 +230,15 @@ fn visible_layer_after_hidden_block_is_painted() {
     let content = b"/OC /LB BDC 1 0 0 rg 0 0 100 5 re f EMC \
           /OC /LA BDC 0 1 0 rg 10 60 30 30 re f EMC";
     let bmp = render(content, Config::OffList);
-    assert!(is_green(pixel(&bmp, 25, 25)), "visible block after a hidden one must paint");
-    assert_eq!(count_in_rows(&bmp, 95..100, is_red), 0, "hidden strip must not paint");
+    assert!(
+        is_green(pixel(&bmp, 25, 25)),
+        "visible block after a hidden one must paint"
+    );
+    assert_eq!(
+        count_in_rows(&bmp, 95..100, is_red),
+        0,
+        "hidden strip must not paint"
+    );
 }
 
 #[test]

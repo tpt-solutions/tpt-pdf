@@ -141,7 +141,13 @@ impl PrintMarks {
 
     /// Full sheet size in device pixels for a trim box of `trim_w_pt` x
     /// `trim_h_pt`, with `bleed_pt` of bleed and these marks around it.
-    pub fn sheet_pixel_size(&self, trim_w_pt: f64, trim_h_pt: f64, bleed_pt: f64, dpi: f64) -> (u32, u32) {
+    pub fn sheet_pixel_size(
+        &self,
+        trim_w_pt: f64,
+        trim_h_pt: f64,
+        bleed_pt: f64,
+        dpi: f64,
+    ) -> (u32, u32) {
         let margin = 2.0 * (bleed_pt.max(0.0) + self.margin_pt());
         px_size(trim_w_pt + margin, trim_h_pt + margin, dpi)
     }
@@ -157,8 +163,10 @@ pub struct PxRect {
 }
 
 fn line(path: &mut Path, x0: f64, y0: f64, x1: f64, y1: f64) {
-    path.segments.push(PathSegment::MoveTo(x0 as f32, y0 as f32));
-    path.segments.push(PathSegment::LineTo(x1 as f32, y1 as f32));
+    path.segments
+        .push(PathSegment::MoveTo(x0 as f32, y0 as f32));
+    path.segments
+        .push(PathSegment::LineTo(x1 as f32, y1 as f32));
 }
 
 /// Circle as four cubic Bézier arcs.
@@ -168,10 +176,38 @@ fn circle(path: &mut Path, cx: f64, cy: f64, r: f64) {
     let (cx, cy, r) = (cx as f32, cy as f32, r as f32);
     let k = (KAPPA * r as f64) as f32;
     path.segments.push(PathSegment::MoveTo(cx + r, cy));
-    path.segments.push(PathSegment::CubicTo(cx + r, cy + k, cx + k, cy + r, cx, cy + r));
-    path.segments.push(PathSegment::CubicTo(cx - k, cy + r, cx - r, cy + k, cx - r, cy));
-    path.segments.push(PathSegment::CubicTo(cx - r, cy - k, cx - k, cy - r, cx, cy - r));
-    path.segments.push(PathSegment::CubicTo(cx + k, cy - r, cx + r, cy - k, cx + r, cy));
+    path.segments.push(PathSegment::CubicTo(
+        cx + r,
+        cy + k,
+        cx + k,
+        cy + r,
+        cx,
+        cy + r,
+    ));
+    path.segments.push(PathSegment::CubicTo(
+        cx - k,
+        cy + r,
+        cx - r,
+        cy + k,
+        cx - r,
+        cy,
+    ));
+    path.segments.push(PathSegment::CubicTo(
+        cx - r,
+        cy - k,
+        cx - k,
+        cy - r,
+        cx,
+        cy - r,
+    ));
+    path.segments.push(PathSegment::CubicTo(
+        cx + k,
+        cy - r,
+        cx + r,
+        cy - k,
+        cx + r,
+        cy,
+    ));
     path.segments.push(PathSegment::Close);
 }
 
@@ -185,7 +221,12 @@ pub fn px_size(width_pt: f64, height_pt: f64, dpi: f64) -> (u32, u32) {
 }
 
 /// Pixel size of a trim box extended by `bleed_pt` on every side (no marks).
-pub fn bleed_extended_pixel_size(trim_w_pt: f64, trim_h_pt: f64, bleed_pt: f64, dpi: f64) -> (u32, u32) {
+pub fn bleed_extended_pixel_size(
+    trim_w_pt: f64,
+    trim_h_pt: f64,
+    bleed_pt: f64,
+    dpi: f64,
+) -> (u32, u32) {
     let b = bleed_pt.max(0.0);
     px_size(trim_w_pt + 2.0 * b, trim_h_pt + 2.0 * b, dpi)
 }

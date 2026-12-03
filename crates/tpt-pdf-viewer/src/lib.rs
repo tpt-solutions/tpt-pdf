@@ -31,6 +31,7 @@ pub mod render_pipeline;
 pub mod search;
 pub mod shell;
 pub mod table_overlay;
+pub mod tabs;
 
 pub mod mcp;
 
@@ -42,18 +43,18 @@ pub use app::{DisplayMode, GpuRenderer, PdfViewer, RenderTargetSize, ViewerError
 pub use compliance_report::{run_compliance_report, ComplianceReport};
 pub use editing::{
     build_accessible_summary, character_index, fill_form, form_tab_order, handle_file_drop,
-    write_form_fields_to_pdf,
-    handle_file_drops, select_text_on_page, AccessibleHeading, AccessibleSummary, CharacterHit,
-    CommentFilter, CommentReply, CommentRow, EditingOverlay, FileDropEvent, FileDropOutcome, FormFiller, FormValue, InkStroke,
-    OverlayAnnotation, PresentationMode, PresentationState, Rect, Rgb, STAMP_LIBRARY,
-    ShapeKind as OverlayShapeKind, StampImage, TextSelection, VisualSignatureKind,
+    handle_file_drops, select_text_on_page, write_form_fields_to_pdf, AccessibleHeading,
+    AccessibleSummary, CharacterHit, CommentFilter, CommentReply, CommentRow, EditingOverlay,
+    FileDropEvent, FileDropOutcome, FormFiller, FormValue, InkStroke, OverlayAnnotation,
+    PresentationMode, PresentationState, Rect, Rgb, ShapeKind as OverlayShapeKind, StampImage,
+    TextSelection, VisualSignatureKind, STAMP_LIBRARY,
 };
 pub use extras::{
     build_reflow_view, compare_documents, extract_to_csv, flatten_overlay, identify_fonts,
-    make_sign_request, revision_overlay, run_batch, self_sign_in_viewer, sign_request_sidecar_path,
-    write_sign_request, Autosave, AutosaveEntry,
-    BatchEntry, BatchOp, DiffEntry, DocumentDiff, DocumentLibrary, ExtractionRule, FlattenReport,
-    FontMatch, LibraryEntry, ReflowParagraph, ReflowView, SelfSignResult, SignRequest, UndoStack,
+    make_sign_request, LibrarySearchHit, LibrarySearchReport, revision_overlay, run_batch, self_sign_in_viewer, sign_request_sidecar_path,
+    write_sign_request, Autosave, AutosaveEntry, BatchEntry, BatchOp, DiffEntry, DocumentDiff,
+    DocumentLibrary, ExtractionRule, FlattenReport, FontMatch, LibraryEntry, ReflowParagraph,
+    ReflowView, SelfSignResult, SignRequest, UndoStack,
 };
 pub use eyedropper::{pdf_point_to_device, sample_bitmap, sample_bitmap_3x3, ColorSample, Rgba8};
 pub use fixtures::{
@@ -69,12 +70,12 @@ pub use navigation::{
     all_links, links_on_page, thumbnail_for_page, thumbnails, History, HistoryEntry, LinkTarget,
     PageLink, Thumbnail,
 };
-pub use ocr::{
-    default_ocr_engine, ocr_page, tesseract_available, NullOcrEngine, OcrEngine, OcrError,
-    OcrLine, OcrPageResult,
-};
 #[cfg(feature = "ocr-tesseract")]
 pub use ocr::TesseractOcrEngine;
+pub use ocr::{
+    default_ocr_engine, ocr_page, tesseract_available, NullOcrEngine, OcrEngine, OcrError, OcrLine,
+    OcrPageResult,
+};
 pub use outlines::{outlines, OutlineEntry};
 pub use password::{remove_open_password, set_open_password, OwnerPermissions, SetPasswordResult};
 pub use persist::{persist_overlay, persist_overlay_to_bytes, AnnotationWriteReport};
@@ -83,10 +84,11 @@ pub use render_pipeline::{
     RenderRequest, RenderedBitmap, RenderedPage, TileGrid, TileSpec,
 };
 pub use search::{search, search_page, SearchController, SearchHit, SearchSession};
-pub use table_overlay::{draw_table_grid, table_grid_preview, GRID_RGBA};
 pub use shell::{
     apply_action, classify_drop, decode_file_uri, default_keymap, looks_like_pdf,
     open_dropped_path, open_dropped_paths, DarkMode, DropKind, KeyAction, RecentFiles, Tab,
     TabManager,
 };
+pub use table_overlay::{draw_table_grid, table_grid_preview, GRID_RGBA};
+pub use tabs::TabbedViewer;
 pub use tpt_pdf_core::{PdfError, PdfResult};

@@ -76,7 +76,10 @@ pub(crate) struct SignatureDetails {
 }
 
 /// Collect and check every signature field reachable from the AcroForm.
-pub(crate) fn collect_signatures(pdf_bytes: &[u8], doc: &PdfDocument) -> PdfResult<Vec<SignatureDetails>> {
+pub(crate) fn collect_signatures(
+    pdf_bytes: &[u8],
+    doc: &PdfDocument,
+) -> PdfResult<Vec<SignatureDetails>> {
     let inner = doc
         .inner
         .as_ref()
@@ -89,7 +92,11 @@ pub(crate) fn collect_signatures(pdf_bytes: &[u8], doc: &PdfDocument) -> PdfResu
         },
         Err(_) => return Ok(Vec::new()),
     };
-    let acroform = match catalog.get(b"AcroForm").ok().and_then(|o| deref_dict(inner, o)) {
+    let acroform = match catalog
+        .get(b"AcroForm")
+        .ok()
+        .and_then(|o| deref_dict(inner, o))
+    {
         Some(d) => d,
         None => return Ok(Vec::new()),
     };
@@ -294,9 +301,8 @@ pub(crate) fn check_cms(cms: &[u8], content_digest: &[u8; 32]) -> Result<CmsChec
     let signer_cert = certificates
         .iter()
         .find(|c| {
-            der::parse_certificate(c).is_some_and(|info| {
-                info.issuer_raw == issuer_raw && info.serial_raw == serial_raw
-            })
+            der::parse_certificate(c)
+                .is_some_and(|info| info.issuer_raw == issuer_raw && info.serial_raw == serial_raw)
         })
         .cloned();
     let cert_info = signer_cert.as_deref().and_then(der::parse_certificate);
@@ -404,17 +410,23 @@ mod tests {
         let content_id = doc.new_object_id();
         doc.objects.insert(
             content_id,
-            Object::Stream(lopdf::Stream::new(lopdf::Dictionary::new(), b"BT ET".to_vec())),
+            Object::Stream(lopdf::Stream::new(
+                lopdf::Dictionary::new(),
+                b"BT ET".to_vec(),
+            )),
         );
         let mut p = lopdf::Dictionary::new();
         p.set("Type", Object::Name(b"Page".to_vec()));
         p.set("Parent", Object::Reference(pages_id));
-        p.set("MediaBox", Object::Array(vec![
-            Object::Integer(0),
-            Object::Integer(0),
-            Object::Integer(612),
-            Object::Integer(792),
-        ]));
+        p.set(
+            "MediaBox",
+            Object::Array(vec![
+                Object::Integer(0),
+                Object::Integer(0),
+                Object::Integer(612),
+                Object::Integer(792),
+            ]),
+        );
         p.set("Contents", Object::Reference(content_id));
         doc.objects.insert(page_id, Object::Dictionary(p));
         let mut pg = lopdf::Dictionary::new();

@@ -16,7 +16,6 @@
 use lopdf::{Dictionary, Object};
 use tpt_pdf_core::PdfDocument;
 
-
 /// Build (or replace) the document's PDF/UA structure tree. Returns the
 /// object ID of the new `/StructTreeRoot` so callers can verify it.
 pub fn build_structure_tree(doc: &mut PdfDocument) -> crate::PdfResult<(u32, u16)> {
@@ -60,7 +59,9 @@ pub fn build_structure_tree(doc: &mut PdfDocument) -> crate::PdfResult<(u32, u16
                 .collect(),
         ),
     );
-    inner.objects.insert(doc_elem_id, Object::Dictionary(doc_elem));
+    inner
+        .objects
+        .insert(doc_elem_id, Object::Dictionary(doc_elem));
     // StructTreeRoot.
     let root_id = (inner.max_id, 0);
     inner.max_id += 1;

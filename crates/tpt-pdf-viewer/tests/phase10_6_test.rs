@@ -277,8 +277,7 @@ fn autosnap_end_to_end_on_real_pdf() {
     pages.set("Type", Object::Name(b"Pages".to_vec()));
     pages.set("Count", Object::Integer(1));
     pages.set("Kids", Object::Array(vec![Object::Reference(page_id)]));
-    doc.objects
-        .insert(pages_id, Object::Dictionary(pages));
+    doc.objects.insert(pages_id, Object::Dictionary(pages));
     let mut catalog = Dictionary::new();
     catalog.set("Type", Object::Name(b"Catalog".to_vec()));
     catalog.set("Pages", Object::Reference(pages_id));
@@ -291,7 +290,9 @@ fn autosnap_end_to_end_on_real_pdf() {
     let page = pdf.get_page(1).unwrap();
 
     // Render and collect geometry, then convert to user space.
-    let bitmap = PageRenderer::new().render_to_bitmap(&pdf, &page, 72.0).unwrap();
+    let bitmap = PageRenderer::new()
+        .render_to_bitmap(&pdf, &page, 72.0)
+        .unwrap();
     let geom = PageRenderer::new()
         .collect_geometry(&pdf, &page, 72.0)
         .unwrap()

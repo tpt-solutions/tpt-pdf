@@ -82,7 +82,11 @@ pub(crate) fn truetype_descriptor_metrics(font_bytes: &[u8]) -> Option<Descripto
     if face.is_italic() {
         flags |= FLAG_ITALIC;
     }
-    let stem_v = if face.weight().to_number() >= 600 { 120 } else { 80 };
+    let stem_v = if face.weight().to_number() >= 600 {
+        120
+    } else {
+        80
+    };
     Some(DescriptorMetrics {
         font_bbox: [
             scale(f64::from(bbox.x_min)),
@@ -194,7 +198,13 @@ pub fn embed_true_type(
     font_descriptor.set(b"Flags", Object::Integer(i64::from(metrics.flags)));
     font_descriptor.set(
         b"FontBBox",
-        Object::Array(metrics.font_bbox.iter().map(|v| Object::Integer(*v)).collect()),
+        Object::Array(
+            metrics
+                .font_bbox
+                .iter()
+                .map(|v| Object::Integer(*v))
+                .collect(),
+        ),
     );
     font_descriptor.set(b"ItalicAngle", Object::Real(metrics.italic_angle as f32));
     font_descriptor.set(b"Ascent", Object::Integer(metrics.ascent));
@@ -214,10 +224,7 @@ pub fn embed_true_type(
         Object::Name(program.base_font.as_bytes().to_vec()),
     );
     cid_font.set(b"CIDSystemInfo", build_cid_system_info());
-    cid_font.set(
-        b"FontDescriptor",
-        Object::Reference(font_descriptor_id),
-    );
+    cid_font.set(b"FontDescriptor", Object::Reference(font_descriptor_id));
     cid_font.set(b"CIDToGIDMap", Object::Name(b"Identity".to_vec()));
     cid_font.set(b"DW", Object::Integer(1000));
     // /W takes an array of either [c [w1 w2 ...]] or [c1 c2 w]. For Identity
@@ -243,7 +250,8 @@ pub fn embed_true_type(
         w_array.push(Object::Integer(*w));
     }
     cid_font.set(b"W", Object::Array(w_array));
-    doc.objects.insert(cid_font_id, Object::Dictionary(cid_font));
+    doc.objects
+        .insert(cid_font_id, Object::Dictionary(cid_font));
 
     // ToUnicode CMap stream — a small Identity-H mapping for every (gid,
     // unicode) pair we know about. PDF text extractors use this to recover
@@ -288,8 +296,14 @@ fn alloc(next_id: &mut u32) -> (u32, u16) {
 /// CIDSystemInfo dictionary — required for every CIDFont.
 fn build_cid_system_info() -> Dictionary {
     let mut d = Dictionary::new();
-    d.set(b"Registry", Object::String(b"Adobe".to_vec(), lopdf::StringFormat::Literal));
-    d.set(b"Ordering", Object::String(b"Identity".to_vec(), lopdf::StringFormat::Literal));
+    d.set(
+        b"Registry",
+        Object::String(b"Adobe".to_vec(), lopdf::StringFormat::Literal),
+    );
+    d.set(
+        b"Ordering",
+        Object::String(b"Identity".to_vec(), lopdf::StringFormat::Literal),
+    );
     d.set(b"Supplement", Object::Integer(0));
     d
 }
@@ -347,9 +361,18 @@ mod tests {
         let program = FontProgram {
             font_bytes: minimal_ttf(),
             glyphs: vec![
-                EmbeddedGlyph { gid: 1, unicode: 0x41 },
-                EmbeddedGlyph { gid: 2, unicode: 0x42 },
-                EmbeddedGlyph { gid: 3, unicode: 0x43 },
+                EmbeddedGlyph {
+                    gid: 1,
+                    unicode: 0x41,
+                },
+                EmbeddedGlyph {
+                    gid: 2,
+                    unicode: 0x42,
+                },
+                EmbeddedGlyph {
+                    gid: 3,
+                    unicode: 0x43,
+                },
             ],
             base_font: "TestFont".to_string(),
         };
@@ -365,7 +388,10 @@ mod tests {
         let type0 = doc.objects.get(&objs.type0).unwrap();
         if let Object::Dictionary(d) = type0 {
             assert_eq!(d.get(b"Subtype").unwrap().as_name().unwrap(), b"Type0");
-            assert_eq!(d.get(b"Encoding").unwrap().as_name().unwrap(), b"Identity-H");
+            assert_eq!(
+                d.get(b"Encoding").unwrap().as_name().unwrap(),
+                b"Identity-H"
+            );
             assert!(d.get(b"DescendantFonts").is_ok());
             assert!(d.get(b"ToUnicode").is_ok());
         } else {
@@ -375,7 +401,10 @@ mod tests {
         // CIDFontType2 references the FontDescriptor and CIDToGIDMap.
         let cid = doc.objects.get(&objs.cid_font).unwrap();
         if let Object::Dictionary(d) = cid {
-            assert_eq!(d.get(b"Subtype").unwrap().as_name().unwrap(), b"CIDFontType2");
+            assert_eq!(
+                d.get(b"Subtype").unwrap().as_name().unwrap(),
+                b"CIDFontType2"
+            );
             assert_eq!(
                 d.get(b"CIDToGIDMap").unwrap().as_name().unwrap(),
                 b"Identity"
@@ -387,8 +416,14 @@ mod tests {
         // FontDescriptor has FontFile2.
         let fd = doc.objects.get(&objs.font_descriptor).unwrap();
         if let Object::Dictionary(d) = fd {
-            assert_eq!(d.get(b"Type").unwrap().as_name().unwrap(), b"FontDescriptor");
-            assert_eq!(d.get(b"FontFile2").unwrap(), &Object::Reference(objs.font_file));
+            assert_eq!(
+                d.get(b"Type").unwrap().as_name().unwrap(),
+                b"FontDescriptor"
+            );
+            assert_eq!(
+                d.get(b"FontFile2").unwrap(),
+                &Object::Reference(objs.font_file)
+            );
         } else {
             panic!("fd not a dict");
         }
@@ -426,14 +461,20 @@ mod tests {
     #[test]
     fn descriptor_metrics_are_scaled_to_1000_units() {
         let Some(bytes) = system_font() else {
-            eprintln!("skipping descriptor_metrics_are_scaled_to_1000_units: no system TrueType font");
+            eprintln!(
+                "skipping descriptor_metrics_are_scaled_to_1000_units: no system TrueType font"
+            );
             return;
         };
         let m = truetype_descriptor_metrics(&bytes).expect("parse system font");
         assert!(m.font_bbox[2] > m.font_bbox[0] && m.font_bbox[3] > m.font_bbox[1]);
         assert!(m.ascent > 0 && m.ascent <= 1500, "ascent {}", m.ascent);
         assert!(m.descent < 0 && m.descent >= -1000, "descent {}", m.descent);
-        assert!((400..=900).contains(&m.cap_height), "cap height {}", m.cap_height);
+        assert!(
+            (400..=900).contains(&m.cap_height),
+            "cap height {}",
+            m.cap_height
+        );
         assert_ne!(m.flags & FLAG_NONSYMBOLIC, 0);
         assert!(m.stem_v == 80 || m.stem_v == 120);
     }
@@ -450,7 +491,10 @@ mod tests {
         let mut next_id = 1u32;
         let program = FontProgram {
             font_bytes: bytes.clone(),
-            glyphs: vec![EmbeddedGlyph { gid, unicode: 'i' as u32 }],
+            glyphs: vec![EmbeddedGlyph {
+                gid,
+                unicode: 'i' as u32,
+            }],
             base_font: "Test".to_string(),
         };
         let objs = embed_true_type(&mut doc, &mut next_id, &program).expect("embed");
@@ -472,7 +516,10 @@ mod tests {
         let mut next_id = 1u32;
         let program = FontProgram {
             font_bytes: vec![],
-            glyphs: vec![EmbeddedGlyph { gid: 0, unicode: 0x41 }],
+            glyphs: vec![EmbeddedGlyph {
+                gid: 0,
+                unicode: 0x41,
+            }],
             base_font: "Empty".to_string(),
         };
         assert!(embed_true_type(&mut doc, &mut next_id, &program).is_err());

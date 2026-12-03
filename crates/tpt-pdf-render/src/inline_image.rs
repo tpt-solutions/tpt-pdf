@@ -87,7 +87,10 @@ fn is_ws(b: u8) -> bool {
 }
 
 fn is_delim(b: u8) -> bool {
-    matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%')
+    matches!(
+        b,
+        b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+    )
 }
 
 fn is_delim_or_ws(b: Option<u8>) -> bool {
@@ -265,17 +268,31 @@ fn parse_value(content: &[u8], pos: usize) -> Option<(Object, usize)> {
         }
         b'(' => {
             let end = skip_literal_string(content, p);
-            Some((Object::String(content[p + 1..end.saturating_sub(1)].to_vec(), lopdf::StringFormat::Literal), end))
+            Some((
+                Object::String(
+                    content[p + 1..end.saturating_sub(1)].to_vec(),
+                    lopdf::StringFormat::Literal,
+                ),
+                end,
+            ))
         }
         b'<' => {
             let end = content[p..].iter().position(|&c| c == b'>')? + p + 1;
-            Some((Object::String(hex_decode_loose(&content[p + 1..end - 1]), lopdf::StringFormat::Hexadecimal), end))
+            Some((
+                Object::String(
+                    hex_decode_loose(&content[p + 1..end - 1]),
+                    lopdf::StringFormat::Hexadecimal,
+                ),
+                end,
+            ))
         }
         b't' if content[p..].starts_with(b"true") => Some((Object::Boolean(true), p + 4)),
         b'f' if content[p..].starts_with(b"false") => Some((Object::Boolean(false), p + 5)),
         b'0'..=b'9' | b'+' | b'-' | b'.' => {
             let mut q = p;
-            while q < content.len() && (content[q].is_ascii_digit() || matches!(content[q], b'+' | b'-' | b'.')) {
+            while q < content.len()
+                && (content[q].is_ascii_digit() || matches!(content[q], b'+' | b'-' | b'.'))
+            {
                 q += 1;
             }
             let text = std::str::from_utf8(&content[p..q]).ok()?;
@@ -338,14 +355,12 @@ fn expand_value(key: &[u8], value: Object) -> Object {
                 })
                 .collect(),
         ),
-        (b"CS" | b"ColorSpace", Object::Name(n)) => Object::Name(
-            match n.as_slice() {
-                b"G" => b"DeviceGray".to_vec(),
-                b"RGB" => b"DeviceRGB".to_vec(),
-                b"CMYK" => b"DeviceCMYK".to_vec(),
-                _ => n,
-            },
-        ),
+        (b"CS" | b"ColorSpace", Object::Name(n)) => Object::Name(match n.as_slice() {
+            b"G" => b"DeviceGray".to_vec(),
+            b"RGB" => b"DeviceRGB".to_vec(),
+            b"CMYK" => b"DeviceCMYK".to_vec(),
+            _ => n,
+        }),
         (_, other) => other,
     }
 }
@@ -482,7 +497,10 @@ mod tests {
     fn split_finds_inline_image_and_ignores_bi_inside_strings() {
         let content = b"(BI not an image) Tj BI /W 1 /H 1 /BPC 8 /CS /G ID \x80\nEI Q";
         let segs = split_content(content);
-        let images = segs.iter().filter(|s| matches!(s, Segment::Image(_))).count();
+        let images = segs
+            .iter()
+            .filter(|s| matches!(s, Segment::Image(_)))
+            .count();
         assert_eq!(images, 1);
         match &segs[0] {
             Segment::Text(t) => assert_eq!(*t, &content[..b"(BI not an image) Tj ".len()]),

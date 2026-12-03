@@ -1,7 +1,9 @@
 use tpt_pdf_intelligence::content_stream::{parse_content_stream, PdfOperator, PropertyList};
 
 fn ops(data: &[u8]) -> Vec<PdfOperator> {
-    parse_content_stream(data).expect("parse must not fail").operators
+    parse_content_stream(data)
+        .expect("parse must not fail")
+        .operators
 }
 
 fn shown_bytes(data: &[u8]) -> Vec<Vec<u8>> {
@@ -27,7 +29,9 @@ fn non_utf8_bytes_outside_strings_do_not_fail_the_page() {
     // abort parsing of the operators around them.
     let data = b"% comment \xFF\xFE\n1 0 0 rg 0 0 10 10 re f\n";
     let parsed = ops(data);
-    assert!(parsed.iter().any(|op| matches!(op, PdfOperator::Rectangle(..))));
+    assert!(parsed
+        .iter()
+        .any(|op| matches!(op, PdfOperator::Rectangle(..))));
     assert!(parsed.iter().any(|op| matches!(op, PdfOperator::Fill(_))));
 }
 
@@ -67,7 +71,10 @@ fn unknown_escape_drops_the_backslash() {
 #[test]
 fn escaped_line_breaks_are_skipped() {
     // Backslash-CR, backslash-CRLF and backslash-LF are line continuations.
-    assert_eq!(shown_bytes(b"(ab\\\rcd\\\r\nef\\\ngh) Tj"), vec![b"abcdefgh".to_vec()]);
+    assert_eq!(
+        shown_bytes(b"(ab\\\rcd\\\r\nef\\\ngh) Tj"),
+        vec![b"abcdefgh".to_vec()]
+    );
 }
 
 #[test]

@@ -252,7 +252,10 @@ mod tests {
         let (mut doc, id) = font_doc(Object::Dictionary(enc));
         let report = add_missing_to_unicode(&mut doc);
         assert_eq!(report.fonts_fixed, 1);
-        assert_eq!(report.unmapped_glyphs, 1, "Aacute is not in the supported set");
+        assert_eq!(
+            report.unmapped_glyphs, 1,
+            "Aacute is not in the supported set"
+        );
 
         let font = doc.get_dictionary(id).unwrap();
         let cmap_id = font.get(b"ToUnicode").unwrap().as_reference().unwrap();
@@ -278,6 +281,9 @@ mod tests {
         bare.add_object(Object::Dictionary(f));
         let report = add_missing_to_unicode(&mut bare);
         assert_eq!(report.fonts_fixed, 0);
-        assert_eq!(report.fonts_skipped, 1, "a font with no usable encoding is skipped");
+        assert_eq!(
+            report.fonts_skipped, 1,
+            "a font with no usable encoding is skipped"
+        );
     }
 }

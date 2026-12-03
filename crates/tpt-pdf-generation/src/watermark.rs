@@ -138,7 +138,9 @@ pub fn apply_text_watermark(doc: &mut PdfDocument, wm: &Watermark) -> PdfResult<
                 updated_page.set(b"Contents", Object::Reference(new_stream_id));
             }
         }
-        inner.objects.insert(*page_id, Object::Dictionary(updated_page));
+        inner
+            .objects
+            .insert(*page_id, Object::Dictionary(updated_page));
         watermarked += 1;
     }
     Ok(watermarked)

@@ -1,10 +1,10 @@
+use lopdf::Object;
 use tpt_pdf_generation::{
     DigitalSigner, DocumentMetadata, EmbeddedGlyph, FontEmbedder, FontProgram, ImageData,
     PageBuilder, PageDimension, PdfAConformance, PdfAValidator, PdfBuilder, PdfUAValidator,
     TableBuilder,
 };
 use tpt_pdf_intelligence::FormatConverter;
-use lopdf::Object;
 
 fn black_text(size: f64) -> tpt_pdf_generation::TextStyle {
     tpt_pdf_generation::TextStyle {
@@ -169,7 +169,10 @@ fn embed_ttf_writes_font_objects_into_document() {
         .embed_ttf(&mut doc, &mut next_id, &font, &used, false)
         .expect("embed");
     assert!(!handle.base_font.is_empty());
-    assert!(doc.objects.contains_key(&handle.font), "font object was not written");
+    assert!(
+        doc.objects.contains_key(&handle.font),
+        "font object was not written"
+    );
     // Font dict, FontDescriptor, ToUnicode CMap and FontFile2 stream: four ids.
     assert_eq!(next_id, 5);
 }
@@ -276,9 +279,18 @@ fn embed_ttf_into_pdf_via_type0() {
     let program = FontProgram {
         font_bytes: MINIMAL_TTF_BYTES.to_vec(),
         glyphs: vec![
-            EmbeddedGlyph { gid: 1, unicode: 0x41 },
-            EmbeddedGlyph { gid: 2, unicode: 0x42 },
-            EmbeddedGlyph { gid: 3, unicode: 0x43 },
+            EmbeddedGlyph {
+                gid: 1,
+                unicode: 0x41,
+            },
+            EmbeddedGlyph {
+                gid: 2,
+                unicode: 0x42,
+            },
+            EmbeddedGlyph {
+                gid: 3,
+                unicode: 0x43,
+            },
         ],
         base_font: "EmbeddedTtf".to_string(),
     };
@@ -332,10 +344,7 @@ fn add_embedded_ttf_via_subsetter() {
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     ];
-    let Some(font_bytes) = candidate_paths
-        .iter()
-        .find_map(|p| std::fs::read(p).ok())
-    else {
+    let Some(font_bytes) = candidate_paths.iter().find_map(|p| std::fs::read(p).ok()) else {
         eprintln!("skipping: no system TrueType font");
         return;
     };
@@ -396,7 +405,10 @@ fn pdf_a_make_compliant_sets_pdfaid() {
         }
     }
     assert!(found_pdfaid_part, "pdfaid:part=2 not in XMP metadata");
-    assert!(found_pdfaid_conformance, "pdfaid:conformance=B not in XMP metadata");
+    assert!(
+        found_pdfaid_conformance,
+        "pdfaid:conformance=B not in XMP metadata"
+    );
 }
 
 #[test]
@@ -416,7 +428,11 @@ fn pdf_a_validator_warns_when_pdfaid_missing() {
         Err(_) => panic!("no root"),
     };
     let meta_ref = match inner.objects.get(&catalog_id) {
-        Some(Object::Dictionary(d)) => d.get(b"Metadata").ok().and_then(|m| m.as_reference().ok()).expect("metadata ref"),
+        Some(Object::Dictionary(d)) => d
+            .get(b"Metadata")
+            .ok()
+            .and_then(|m| m.as_reference().ok())
+            .expect("metadata ref"),
         _ => panic!("catalog not a dict"),
     };
     if let Some(Object::Stream(s)) = inner.objects.get_mut(&meta_ref) {
@@ -443,7 +459,9 @@ fn pdf_ua_make_accessible_adds_markinfo_and_pdfuaid() {
     let page = PageBuilder::new().text("x", black_text(12.0));
     builder.add_page(page);
     let mut doc = builder.build().expect("build");
-    PdfUAValidator::new().make_accessible(&mut doc).expect("make_accessible");
+    PdfUAValidator::new()
+        .make_accessible(&mut doc)
+        .expect("make_accessible");
 
     let inner = doc.inner.as_ref().expect("inner");
     let mut found_markinfo = false;
@@ -458,9 +476,10 @@ fn pdf_ua_make_accessible_adds_markinfo_and_pdfuaid() {
             if let Ok(name) = s.dict.get(b"Subtype") {
                 if let Ok(name) = name.as_name() {
                     if name == b"XML"
-                        && String::from_utf8_lossy(&s.content).contains("pdfuaid:part") {
-                            found_pdfuaid = true;
-                        }
+                        && String::from_utf8_lossy(&s.content).contains("pdfuaid:part")
+                    {
+                        found_pdfuaid = true;
+                    }
                 }
             }
         }
@@ -490,10 +509,7 @@ fn sign_with_byte_range_injects_signature() {
                 if t == b"Sig" {
                     found_sig = true;
                     if let Ok(Object::Array(br)) = d.get(b"ByteRange") {
-                        let nonzero = br
-                            .iter()
-                            .filter_map(|o| o.as_i64().ok())
-                            .any(|n| n != 0);
+                        let nonzero = br.iter().filter_map(|o| o.as_i64().ok()).any(|n| n != 0);
                         found_byterange = nonzero;
                     }
                     if let Ok(Object::String(contents, fmt)) = d.get(b"Contents") {
@@ -522,7 +538,10 @@ fn pdf_a_validator_flags_missing_output_intent() {
         .validate(&doc, PdfAConformance::PdfA1B)
         .expect("validate");
     assert!(
-        report.errors.iter().any(|e| e.code == "E_PDFA_OUTPUT_INTENT"),
+        report
+            .errors
+            .iter()
+            .any(|e| e.code == "E_PDFA_OUTPUT_INTENT"),
         "expected E_PDFA_OUTPUT_INTENT error, got {:?}",
         report.errors
     );
@@ -541,7 +560,10 @@ fn pdf_a_make_compliant_adds_output_intent() {
         .validate(&doc, PdfAConformance::PdfA1B)
         .expect("validate");
     assert!(
-        !report.errors.iter().any(|e| e.code == "E_PDFA_OUTPUT_INTENT"),
+        !report
+            .errors
+            .iter()
+            .any(|e| e.code == "E_PDFA_OUTPUT_INTENT"),
         "output-intent error not resolved by make_compliant, errors={:?}",
         report.errors
     );
@@ -578,12 +600,18 @@ fn pdf_a_make_compliant_creates_minimal_srgb_icc_stream() {
     for obj in inner.objects.values() {
         if let Object::Stream(s) = obj {
             if s.dict.has(b"N") {
-                assert!(s.content.len() >= 128, "ICC stream should be at least 128 bytes");
+                assert!(
+                    s.content.len() >= 128,
+                    "ICC stream should be at least 128 bytes"
+                );
                 found_icc = true;
             }
         }
     }
-    assert!(found_icc, "no ICC profile stream registered after make_compliant");
+    assert!(
+        found_icc,
+        "no ICC profile stream registered after make_compliant"
+    );
 }
 
 #[test]
@@ -592,7 +620,9 @@ fn pdf_ua_make_accessible_builds_structure_tree() {
     let page = PageBuilder::new().text("x", black_text(12.0));
     builder.add_page(page);
     let mut doc = builder.build().expect("build");
-    PdfUAValidator::new().make_accessible(&mut doc).expect("make_accessible");
+    PdfUAValidator::new()
+        .make_accessible(&mut doc)
+        .expect("make_accessible");
 
     let inner = doc.inner.as_ref().expect("inner");
     let catalog_id = inner

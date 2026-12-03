@@ -140,7 +140,8 @@ impl FontEmbedder {
         descriptor.set("CapHeight", Object::Integer(scale(cap_height as f64)));
         descriptor.set("StemV", Object::Integer(80));
         descriptor.set("FontFile2", Object::Reference(font_file_id));
-        doc.objects.insert(descriptor_id, Object::Dictionary(descriptor));
+        doc.objects
+            .insert(descriptor_id, Object::Dictionary(descriptor));
 
         let widths: Vec<Object> = (FIRST_CHAR..=LAST_CHAR)
             .map(|code| {
@@ -236,7 +237,7 @@ impl FontEmbedder {
         descriptor.set("Ascent", Object::Integer(bbox[3]));
         descriptor.set("Descent", Object::Integer(bbox[1]));
         descriptor.set("CapHeight", Object::Integer(prog.cap_height.unwrap_or(700)));
-        descriptor.set("StemV", Object::Integer(80));
+        descriptor.set("StemV", Object::Integer(prog.stem_v.unwrap_or(80)));
         descriptor.set("FontFile", Object::Reference(file_id));
         doc.objects
             .insert(descriptor_id, Object::Dictionary(descriptor));
@@ -283,7 +284,9 @@ impl FontEmbedder {
         for (code, uni) in pairs {
             cmap.push_str(&format!("<{:02X}> <{:04X}>\n", code, uni));
         }
-        cmap.push_str("endbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+        cmap.push_str(
+            "endbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n",
+        );
         let mut cmap_dict = Dictionary::new();
         cmap_dict.set("Length", Object::Integer(cmap.len() as i64));
         doc.objects.insert(
@@ -339,7 +342,10 @@ impl FontEmbedder {
                 let advance = face.glyph_hor_advance(GlyphId(g.gid)).unwrap_or(0) as f64;
                 let upem = face.units_per_em() as f64;
                 let w = (advance * 1000.0 / upem).round() as i64;
-                [Object::Integer(g.gid as i64), Object::Array(vec![Object::Integer(w)])]
+                [
+                    Object::Integer(g.gid as i64),
+                    Object::Array(vec![Object::Integer(w)]),
+                ]
             })
             .collect();
 
@@ -482,7 +488,10 @@ mod tests {
         let Some(Object::Dictionary(font)) = doc.objects.get(&handle.font) else {
             panic!("font dictionary missing");
         };
-        assert_eq!(font.get(b"Subtype").unwrap().as_name().unwrap(), b"TrueType");
+        assert_eq!(
+            font.get(b"Subtype").unwrap().as_name().unwrap(),
+            b"TrueType"
+        );
         assert_eq!(font.get(b"FirstChar").unwrap().as_i64().unwrap(), 32);
         assert_eq!(font.get(b"LastChar").unwrap().as_i64().unwrap(), 255);
         let widths = font.get(b"Widths").unwrap().as_array().unwrap();
@@ -519,12 +528,10 @@ mod tests {
     fn embed_type1_fixture_when_present() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let fixture = std::fs::read_dir(&dir).ok().and_then(|entries| {
-            entries.flatten().map(|e| e.path()).find(|p| {
-                matches!(
-                    p.extension().and_then(|x| x.to_str()),
-                    Some("pfb" | "pfa")
-                )
-            })
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| matches!(p.extension().and_then(|x| x.to_str()), Some("pfb" | "pfa")))
         });
         let Some(path) = fixture else {
             eprintln!(

@@ -200,7 +200,10 @@ impl CidFont {
     /// outside the program's charstring INDEX (the .notdef fallback in
     /// a real viewer; here we return `None` so the caller can decide).
     pub fn charstring_for_gid(&self, gid: u16) -> Option<&[u8]> {
-        self.charstrings.items.get(gid as usize).map(|v| v.as_slice())
+        self.charstrings
+            .items
+            .get(gid as usize)
+            .map(|v| v.as_slice())
     }
 }
 
@@ -581,14 +584,17 @@ begincmap\n\
         let cs = resolver.resolve(&[0x00, 0x01]).expect("cid 1 → cs");
         assert_eq!(cs, &[14]);
         let cs = resolver.resolve(&[0x00, 0x02]);
-        assert!(cs.is_none(), "out-of-range CID should not produce a charstring");
+        assert!(
+            cs.is_none(),
+            "out-of-range CID should not produce a charstring"
+        );
     }
 
     #[test]
     fn cid_to_gid_identity_default() {
         let mut cff: Vec<u8> = vec![0x01, 0x00, 0x04, 0x04];
         cff.extend_from_slice(&[0x00, 0x00]); // Name INDEX (empty)
-        // Top DICT INDEX at 6, charstrings at 14.
+                                              // Top DICT INDEX at 6, charstrings at 14.
         cff.extend_from_slice(&[0x00, 0x01, 0x01, 0x01, 0x04, 153, 12, 36]);
         cff.extend_from_slice(&[0x00, 0x01, 0x01, 0x01, 0x02, 14]); // CharStrings (1 glyph)
         let cidfont = CidFont::from_cff(cff).expect("cidfont");

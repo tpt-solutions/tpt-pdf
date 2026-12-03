@@ -17,7 +17,7 @@ use tpt_pdf_render::{
     PostScriptWriter, PrintMarks, PxRect, RasterFormat, RenderTarget, DRAFT_DPI, PREMIUM_DPI,
     PRESS_DPI, SCREEN_DPI,
 };
-use tpt_pdf_render::{separate_cmyk, rgb_to_cmyk, CmykChannel, Color};
+use tpt_pdf_render::{rgb_to_cmyk, separate_cmyk, CmykChannel, Color};
 
 // ------------------------------------------------------------------ helpers
 
@@ -154,10 +154,10 @@ fn ps_writer_paths_clips_and_balanced_state() {
     let mut w = PostScriptWriter::new(Vec::new(), 100.0, 60.0).unwrap();
     let square = Path {
         segments: vec![
-        PathSegment::MoveTo(10.0, 10.0),
-        PathSegment::LineTo(40.0, 10.0),
-        PathSegment::CubicTo(40.0, 20.0, 30.0, 30.0, 20.0, 30.0),
-        PathSegment::Close,
+            PathSegment::MoveTo(10.0, 10.0),
+            PathSegment::LineTo(40.0, 10.0),
+            PathSegment::CubicTo(40.0, 20.0, 30.0, 30.0, 20.0, 30.0),
+            PathSegment::Close,
         ],
     };
     let opts = PaintOptions {
@@ -197,11 +197,18 @@ fn ps_writer_paths_clips_and_balanced_state() {
 fn ps_finish_closes_clips_left_open() {
     let mut w = PostScriptWriter::new(Vec::new(), 10.0, 10.0).unwrap();
     let sq = Path {
-        segments: vec![PathSegment::MoveTo(0.0, 0.0), PathSegment::LineTo(5.0, 0.0), PathSegment::Close],
+        segments: vec![
+            PathSegment::MoveTo(0.0, 0.0),
+            PathSegment::LineTo(5.0, 0.0),
+            PathSegment::Close,
+        ],
     };
     w.push_clip(&sq, false, PaintOptions::default());
     let text = String::from_utf8(w.finish().unwrap()).unwrap();
-    assert_eq!(text.matches("gsave").count(), text.matches("grestore").count());
+    assert_eq!(
+        text.matches("gsave").count(),
+        text.matches("grestore").count()
+    );
 }
 
 #[test]
@@ -210,7 +217,10 @@ fn ps_end_to_end_from_fixture_pdf() {
         0 0 1 RG 4 w 5 5 m 95 55 l S \
         0.5 g 60 10 m 90 10 l 90 30 l h f \
         q 20 0 0 20 60 30 cm /Im1 Do Q";
-    let pdf = build_pdf(content, vec![("Im1", rgb_2x2_image(None, RGB_2X2.to_vec()))]);
+    let pdf = build_pdf(
+        content,
+        vec![("Im1", rgb_2x2_image(None, RGB_2X2.to_vec()))],
+    );
     let ps = ps_for_pdf(&pdf);
     assert!(ps.starts_with("%!PS-Adobe-3.0"));
     assert!(ps.contains("%%BoundingBox: 0 0 100 60"));
@@ -285,11 +295,11 @@ fn high_dpi_target_paints_through_to_bitmap() {
     // Device-space square (pixels), so it covers the top-left 50 x 50 px.
     let sq = Path {
         segments: vec![
-        PathSegment::MoveTo(0.0, 0.0),
-        PathSegment::LineTo(50.0, 0.0),
-        PathSegment::LineTo(50.0, 50.0),
-        PathSegment::LineTo(0.0, 50.0),
-        PathSegment::Close,
+            PathSegment::MoveTo(0.0, 0.0),
+            PathSegment::LineTo(50.0, 0.0),
+            PathSegment::LineTo(50.0, 50.0),
+            PathSegment::LineTo(0.0, 50.0),
+            PathSegment::Close,
         ],
     };
     target.fill_path(&sq, Color::BLACK, PaintOptions::default());
@@ -334,7 +344,10 @@ fn crop_marks_paint_outside_trim_only() {
     // Horizontal crop mark at the top-left corner runs from x = 23 to 41 at y = 50.
     assert!(px(&bitmap, 32, 50)[0] < 128, "crop mark not painted");
     // Vertical mark above the top-left corner: x = 50, y from 23 to 41.
-    assert!(px(&bitmap, 50, 32)[0] < 128, "vertical crop mark not painted");
+    assert!(
+        px(&bitmap, 50, 32)[0] < 128,
+        "vertical crop mark not painted"
+    );
     // Trim interior stays white.
     assert_eq!(px(&bitmap, 100, 100), [255, 255, 255, 255]);
 }
@@ -350,7 +363,12 @@ fn print_marks_none_paints_nothing() {
     };
     PrintMarks::none().paint(&mut target, trim, 10.0, 72.0);
     let bitmap = target.into_bitmap();
-    assert!(bitmap.data.as_chunks::<4>().0.iter().all(|p| *p == [255, 255, 255, 255]));
+    assert!(bitmap
+        .data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|p| *p == [255, 255, 255, 255]));
 }
 
 #[test]
@@ -370,7 +388,10 @@ fn registration_marks_paint_circle_and_crosshair() {
     marks.paint(&mut target, trim, 0.0, 72.0);
     let bitmap = target.into_bitmap();
     // Top registration mark centre: x = 100, y = 50 - 9 - 9 = 32.
-    assert!(px(&bitmap, 100, 32)[0] < 200, "registration mark centre not painted");
+    assert!(
+        px(&bitmap, 100, 32)[0] < 200,
+        "registration mark centre not painted"
+    );
 }
 
 #[test]
@@ -393,7 +414,10 @@ fn sheet_size_includes_bleed_and_marks() {
     // 100 pt trim, 3 pt bleed, default marks (27 pt margin each side), 72 dpi.
     let marks = PrintMarks::default();
     assert_eq!(marks.sheet_pixel_size(100.0, 50.0, 3.0, 72.0), (160, 110));
-    assert_eq!(PrintMarks::none().sheet_pixel_size(100.0, 50.0, 0.0, 72.0), (100, 50));
+    assert_eq!(
+        PrintMarks::none().sheet_pixel_size(100.0, 50.0, 0.0, 72.0),
+        (100, 50)
+    );
 }
 
 #[test]
@@ -474,15 +498,27 @@ fn separate_cmyk_blends_semitransparent_black_to_white() {
 fn convert_color_device_spaces() {
     let cm = ColorManager::default();
     let cmyk = cm
-        .convert_color(&[1.0, 0.0, 0.0], ColorSpace::DeviceRGB, ColorSpace::DeviceCMYK)
+        .convert_color(
+            &[1.0, 0.0, 0.0],
+            ColorSpace::DeviceRGB,
+            ColorSpace::DeviceCMYK,
+        )
         .unwrap();
     assert_eq!(cmyk, vec![0.0, 1.0, 1.0, 0.0]);
     let rgb = cm
-        .convert_color(&[0.0, 0.0, 0.0, 1.0], ColorSpace::DeviceCMYK, ColorSpace::DeviceRGB)
+        .convert_color(
+            &[0.0, 0.0, 0.0, 1.0],
+            ColorSpace::DeviceCMYK,
+            ColorSpace::DeviceRGB,
+        )
         .unwrap();
     assert_eq!(rgb, vec![0.0, 0.0, 0.0]);
     let gray = cm
-        .convert_color(&[1.0, 0.0, 0.0], ColorSpace::DeviceRGB, ColorSpace::DeviceGray)
+        .convert_color(
+            &[1.0, 0.0, 0.0],
+            ColorSpace::DeviceRGB,
+            ColorSpace::DeviceGray,
+        )
         .unwrap();
     assert!((gray[0] - 0.299).abs() < 1e-9);
     let back = cm
@@ -495,7 +531,11 @@ fn convert_color_device_spaces() {
 fn convert_color_rejects_icc_and_special_spaces() {
     let cm = ColorManager::default();
     assert!(cm
-        .convert_color(&[0.1, 0.2, 0.3], ColorSpace::ICCBased, ColorSpace::DeviceRGB)
+        .convert_color(
+            &[0.1, 0.2, 0.3],
+            ColorSpace::ICCBased,
+            ColorSpace::DeviceRGB
+        )
         .is_err());
     assert!(cm
         .convert_color(&[0.5], ColorSpace::Separation, ColorSpace::DeviceGray)
@@ -547,7 +587,11 @@ fn flate_compressed_image_xobject_is_decoded() {
     let mut raw = Vec::with_capacity(w * h * 3);
     for _y in 0..h {
         for x in 0..w {
-            raw.extend_from_slice(if x < w / 2 { &[255, 0, 0] } else { &[255, 255, 255] });
+            raw.extend_from_slice(if x < w / 2 {
+                &[255, 0, 0]
+            } else {
+                &[255, 255, 255]
+            });
         }
     }
     let mut dict = Dictionary::new();
@@ -630,7 +674,6 @@ fn raw_bitmap_target_fills_rectangle_without_scale_surprises() {
     assert_eq!(px(&bitmap, 5, 110)[0], 0);
     assert_eq!(px(&bitmap, 50, 110)[0], 255);
 }
-
 
 #[test]
 fn non_ascii_text_bytes_do_not_fail_the_page() {

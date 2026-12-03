@@ -87,7 +87,9 @@ impl OptionalContent {
     fn membership_visible(&self, doc: &Document, ocmd: &Dictionary, depth: u32) -> bool {
         let members = match ocmd.get(b"OCGs").ok() {
             Some(Object::Reference(r)) => vec![*r],
-            Some(Object::Array(items)) => items.iter().filter_map(|o| o.as_reference().ok()).collect(),
+            Some(Object::Array(items)) => {
+                items.iter().filter_map(|o| o.as_reference().ok()).collect()
+            }
             _ => Vec::new(),
         };
         if members.is_empty() {

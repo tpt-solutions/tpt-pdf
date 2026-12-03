@@ -237,8 +237,7 @@ mod tests {
             pages.set("Type", Object::Name(b"Pages".to_vec()));
             pages.set("Count", Object::Integer(1));
             pages.set("Kids", Object::Array(vec![Object::Reference(page_id)]));
-            doc.objects
-                .insert(pages_id, Object::Dictionary(pages));
+            doc.objects.insert(pages_id, Object::Dictionary(pages));
             let mut catalog = Dictionary::new();
             catalog.set("Type", Object::Name(b"Catalog".to_vec()));
             catalog.set("Pages", Object::Reference(pages_id));

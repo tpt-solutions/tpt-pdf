@@ -201,9 +201,9 @@ fn parse_tesseract_tsv(
     // Tesseract TSV header is:
     // level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext
     let mut iter = stdout.lines();
-    let header = iter.next().ok_or_else(|| {
-        OcrError::Parse("tesseract TSV: missing header".into())
-    })?;
+    let header = iter
+        .next()
+        .ok_or_else(|| OcrError::Parse("tesseract TSV: missing header".into()))?;
     if !header.starts_with("level\tpage_num") {
         return Err(OcrError::Parse(format!(
             "tesseract TSV: unexpected header {header:?}"
@@ -240,16 +240,9 @@ fn parse_tesseract_tsv(
         let text = cols[11].to_string();
 
         let key = (block, par, line_num);
-        let entry = lines.entry(key).or_insert_with(|| {
-            (
-                left,
-                top,
-                left + width,
-                top + height,
-                0.0,
-                String::new(),
-            )
-        });
+        let entry = lines
+            .entry(key)
+            .or_insert_with(|| (left, top, left + width, top + height, 0.0, String::new()));
         if !entry.5.is_empty() {
             entry.5.push(' ');
         }
@@ -351,8 +344,7 @@ mod tests {
 
     #[test]
     fn tesseract_engine_missing_binary_errors_cleanly() {
-        let engine = TesseractOcrEngine::new()
-            .with_binary("/nonexistent/tesseract");
+        let engine = TesseractOcrEngine::new().with_binary("/nonexistent/tesseract");
         let bitmap = Bitmap {
             width: 10,
             height: 10,

@@ -352,7 +352,9 @@ impl FontRenderer {
         let height = ((bounds.bottom() + pad).ceil() - top).max(1.0) as u32;
         let shifted = path
             .transform(tiny_skia::Transform::from_translate(-left, -top))
-            .ok_or_else(|| crate::PdfError::Render("failed to position CFF glyph outline".into()))?;
+            .ok_or_else(|| {
+                crate::PdfError::Render("failed to position CFF glyph outline".into())
+            })?;
         let mut pixmap = tiny_skia::Pixmap::new(width, height)
             .ok_or_else(|| crate::PdfError::Render("invalid CFF glyph bitmap size".into()))?;
         let mut paint = tiny_skia::Paint::default();
@@ -611,10 +613,7 @@ pub struct GlyphId(pub u16);
 ///
 /// Re-exported here so the rest of the render pipeline (and downstream callers)
 /// don't have to know which crate the implementation lives in.
-pub fn subset_font_for_text(
-    font_data: &[u8],
-    text: &str,
-) -> crate::PdfResult<Vec<u8>> {
+pub fn subset_font_for_text(font_data: &[u8], text: &str) -> crate::PdfResult<Vec<u8>> {
     use std::collections::HashSet;
     let mut codepoints: HashSet<u32> = HashSet::new();
     for c in text.chars() {
@@ -629,10 +628,7 @@ pub fn subset_font_for_text(
 /// into the render pipeline: callers can hand the resulting `Font` to
 /// `PageRenderer` (or directly to `OperatorExecutor`) and have it use the
 /// smaller program without any further setup.
-pub fn subset_font_for_rendering(
-    font_data: &[u8],
-    used_text: &str,
-) -> crate::PdfResult<Font> {
+pub fn subset_font_for_rendering(font_data: &[u8], used_text: &str) -> crate::PdfResult<Font> {
     let subset_bytes = subset_font_for_text(font_data, used_text)?;
     Font::from_bytes(subset_bytes)
 }

@@ -4,9 +4,9 @@ use tpt_pdf_core::{Page, PdfDocument};
 
 use crate::executor::{GraphicsState, OperatorExecutor, RenderResources};
 use crate::geometry::{collect_page_geometry, PageGeometry};
+use crate::postscript::PostScriptWriter;
 use crate::print::page_device_matrix;
 use crate::target::{Bitmap, BitmapRenderTarget, RenderTarget};
-use crate::postscript::PostScriptWriter;
 use image::ImageEncoder;
 
 /// Output formats for [`PageRenderer::render_to_image`].
@@ -57,6 +57,25 @@ impl PageRenderer {
         Ok((target.into_bitmap(), warnings))
     }
 
+    /// Render only `region` = `(x, y, width, height)` of the page at `dpi`,
+    /// where the coordinates are device pixels of the full page. The result
+    /// is a `width x height` bitmap, and drawing is clipped to it, so the cost
+    /// is proportional to the region rather than to the whole page. Pixels
+    /// match the same area of [`PageRenderer::render_to_bitmap`].
+    pub fn render_region(
+        &self,
+        doc: &PdfDocument,
+        page: &Page,
+        dpi: f64,
+        region: (u32, u32, u32, u32),
+    ) -> crate::PdfResult<Bitmap> {
+        let (ox, oy, w, h) = region;
+        let scale = (dpi / 72.0).max(0.01);
+        let mut target = BitmapRenderTarget::new(w.max(1), h.max(1), dpi)?;
+        self.render_page_into_offset(doc, page, &mut target, scale, (f64::from(ox), f64::from(oy)))?;
+        Ok(target.into_bitmap())
+    }
+
     /// Executes the page's content into `target`. `scale` is device units per
     /// point: `dpi / 72` for a raster target, `1.0` for PostScript (points).
     /// The MediaBox origin maps to the device origin with y pointing down,
@@ -67,6 +86,19 @@ impl PageRenderer {
         page: &Page,
         target: &mut impl RenderTarget,
         scale: f64,
+    ) -> crate::PdfResult<Vec<String>> {
+        self.render_page_into_offset(doc, page, target, scale, (0.0, 0.0))
+    }
+
+    /// As [`PageRenderer::render_page_into`], with the device origin moved to
+    /// `origin` (in device units of `scale`). Used for tile rendering.
+    fn render_page_into_offset(
+        &self,
+        doc: &PdfDocument,
+        page: &Page,
+        target: &mut impl RenderTarget,
+        scale: f64,
+        origin: (f64, f64),
     ) -> crate::PdfResult<Vec<String>> {
         let inner = doc
             .inner
@@ -79,8 +111,11 @@ impl PageRenderer {
 
         // PDF user space has its origin at the MediaBox's lower-left corner,
         // y-up; device space is top-left, y-down, scaled by `scale`.
+        let mut ctm = page_device_matrix(x1, y2, scale);
+        ctm.e -= origin.0;
+        ctm.f -= origin.1;
         let state = GraphicsState {
-            ctm: page_device_matrix(x1, y2, scale),
+            ctm,
             ..Default::default()
         };
         let mut executor = OperatorExecutor::new(state);
@@ -185,6 +220,15 @@ impl PageRenderer {
 }
 
 /// MediaBox width and height in points.
+/// Full-page size in device pixels at `dpi`, as the renderer computes it.
+pub fn page_pixel_size(page: &Page, dpi: f64) -> (u32, u32) {
+    let (page_w, page_h) = page_size_pt(page);
+    let scale = (dpi / 72.0).max(0.01);
+    let w = (page_w * scale).ceil().max(1.0) as u32;
+    let h = (page_h * scale).ceil().max(1.0) as u32;
+    (w, h)
+}
+
 fn page_size_pt(page: &Page) -> (f64, f64) {
     let mb = page.media_box();
     ((mb.x2 - mb.x1).abs(), (mb.y2 - mb.y1).abs())

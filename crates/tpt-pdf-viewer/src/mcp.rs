@@ -37,10 +37,10 @@ use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
 
+use crate::search::{search as full_search, search_page as page_search};
 use tpt_pdf_core::PdfDocument;
 use tpt_pdf_intelligence::{FormatConverter, TextExtractor};
 use tpt_pdf_render::PageRenderer;
-use crate::search::{search as full_search, search_page as page_search};
 
 /// Internal state: one open document per id.
 #[derive(Default)]
@@ -177,7 +177,10 @@ fn handle_request(req: RpcRequest, state: &Arc<Mutex<ServerState>>) -> RpcRespon
                         "tool pdf_ocr requires a build with the `ocr-tesseract` feature and the tesseract CLI installed",
                     );
                 }
-                let arguments = map.get("arguments").cloned().unwrap_or(Value::Object(Default::default()));
+                let arguments = map
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or(Value::Object(Default::default()));
                 let result = call_tool(&name, arguments, state);
                 match result {
                     Ok(v) => RpcResponse::ok(
@@ -327,7 +330,9 @@ where
     F: FnOnce(&DocEntry) -> Result<R, String>,
 {
     let doc_id = arg_string(args, "doc_id")?;
-    let s = state.lock().map_err(|e| format!("state lock poisoned: {e}"))?;
+    let s = state
+        .lock()
+        .map_err(|e| format!("state lock poisoned: {e}"))?;
     let entry = s
         .docs
         .get(&doc_id)
@@ -340,7 +345,9 @@ fn tool_pdf_open(args: Value, state: &Arc<Mutex<ServerState>>) -> Result<String,
     let bytes = std::fs::read(&path).map_err(|e| format!("read {path:?}: {e}"))?;
     let doc = PdfDocument::load(&bytes).map_err(|e| format!("load failed: {e}"))?;
     let doc = Arc::new(doc);
-    let mut s = state.lock().map_err(|e| format!("state lock poisoned: {e}"))?;
+    let mut s = state
+        .lock()
+        .map_err(|e| format!("state lock poisoned: {e}"))?;
     let id = next_doc_id(&s);
     s.docs.insert(
         id.clone(),
@@ -359,7 +366,9 @@ fn tool_pdf_open(args: Value, state: &Arc<Mutex<ServerState>>) -> Result<String,
 
 fn tool_pdf_close(args: Value, state: &Arc<Mutex<ServerState>>) -> Result<String, String> {
     let doc_id = arg_string(&args, "doc_id")?;
-    let mut s = state.lock().map_err(|e| format!("state lock poisoned: {e}"))?;
+    let mut s = state
+        .lock()
+        .map_err(|e| format!("state lock poisoned: {e}"))?;
     s.docs
         .remove(&doc_id)
         .ok_or_else(|| format!("doc_id not found: {doc_id}"))?;
@@ -429,7 +438,9 @@ fn tool_pdf_render_page(args: Value, state: &Arc<Mutex<ServerState>>) -> Result<
     let page = arg_u64(&args, "page_1_indexed", None)? as usize;
     let dpi = arg_f64(&args, "dpi", 144.0)?;
     let doc_id = arg_string(&args, "doc_id")?;
-    let s = state.lock().map_err(|e| format!("state lock poisoned: {e}"))?;
+    let s = state
+        .lock()
+        .map_err(|e| format!("state lock poisoned: {e}"))?;
     let entry = s
         .docs
         .get(&doc_id)
@@ -532,14 +543,18 @@ mod tests {
         let mut pages = lopdf::Dictionary::new();
         pages.set("Type", lopdf::Object::Name(b"Pages".to_vec()));
         pages.set("Count", lopdf::Object::Integer(1));
-        pages.set("Kids", lopdf::Object::Array(vec![lopdf::Object::Reference(page_id)]));
+        pages.set(
+            "Kids",
+            lopdf::Object::Array(vec![lopdf::Object::Reference(page_id)]),
+        );
         doc.objects
             .insert(pages_id, lopdf::Object::Dictionary(pages));
         let mut catalog = lopdf::Dictionary::new();
         catalog.set("Type", lopdf::Object::Name(b"Catalog".to_vec()));
         catalog.set("Pages", lopdf::Object::Reference(pages_id));
         let catalog_id = doc.add_object(lopdf::Object::Dictionary(catalog));
-        doc.trailer.set("Root", lopdf::Object::Reference(catalog_id));
+        doc.trailer
+            .set("Root", lopdf::Object::Reference(catalog_id));
         let mut buf = Vec::new();
         doc.save_to(&mut buf).unwrap();
         buf
@@ -582,15 +597,34 @@ mod tests {
                    "params": {"name": name, "arguments": args}})
         };
         let rx = [
-            call(3, "pdf_open", json!({"path": serde_json::from_str::<Value>(&path_json).unwrap()})),
+            call(
+                3,
+                "pdf_open",
+                json!({"path": serde_json::from_str::<Value>(&path_json).unwrap()}),
+            ),
             call(4, "pdf_list_pages", json!({"doc_id": "doc_0"})),
-            call(5, "pdf_extract_text", json!({"doc_id": "doc_0", "page_1_indexed": 1})),
-            call(6, "pdf_render_page", json!({"doc_id": "doc_0", "page_1_indexed": 1, "dpi": 72})),
+            call(
+                5,
+                "pdf_extract_text",
+                json!({"doc_id": "doc_0", "page_1_indexed": 1}),
+            ),
+            call(
+                6,
+                "pdf_render_page",
+                json!({"doc_id": "doc_0", "page_1_indexed": 1, "dpi": 72}),
+            ),
             call(7, "pdf_close", json!({"doc_id": "doc_0"})),
             call(8, "pdf_close", json!({"doc_id": "doc_0"})),
         ];
-        let input: String = rx.iter().map(|r| format!("{r}
-")).collect();
+        let input: String = rx
+            .iter()
+            .map(|r| {
+                format!(
+                    "{r}
+"
+                )
+            })
+            .collect();
         let mut output = Vec::new();
         run(std::io::Cursor::new(input.as_bytes()), &mut output).unwrap();
         let responses: Vec<Value> = String::from_utf8(output)
@@ -600,14 +634,25 @@ mod tests {
             .collect();
         assert_eq!(responses.len(), 6);
         let payload = |i: usize| -> Value {
-            assert_eq!(responses[i]["result"]["isError"], json!(false), "{}", responses[i]);
-            serde_json::from_str(responses[i]["result"]["content"][0]["text"].as_str().unwrap())
-                .unwrap()
+            assert_eq!(
+                responses[i]["result"]["isError"],
+                json!(false),
+                "{}",
+                responses[i]
+            );
+            serde_json::from_str(
+                responses[i]["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap()
         };
 
         assert_eq!(payload(0)["doc_id"], json!("doc_0"));
         assert_eq!(payload(1)["page_count"], json!(1));
-        let text = responses[2]["result"]["content"][0]["text"].as_str().unwrap();
+        let text = responses[2]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
         assert!(text.contains("mcp smoke"), "extract text was {text:?}");
         assert!(payload(3)["png_b64"].is_string());
         assert_eq!(responses[4]["result"]["isError"], json!(false));
@@ -711,7 +756,8 @@ fn extra_tool_definitions() -> Vec<ToolDef> {
     if crate::ocr::tesseract_available() {
         defs.push(ToolDef {
             name: "pdf_ocr",
-            description: "Run OCR on a page with the Tesseract engine. Returns the OcrPageResult as JSON.",
+            description:
+                "Run OCR on a page with the Tesseract engine. Returns the OcrPageResult as JSON.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -772,7 +818,10 @@ fn tool_pdf_to_markdown(args: Value, state: &Arc<Mutex<ServerState>>) -> Result<
     })
 }
 
-fn tool_pdf_compliance_check(args: Value, state: &Arc<Mutex<ServerState>>) -> Result<String, String> {
+fn tool_pdf_compliance_check(
+    args: Value,
+    state: &Arc<Mutex<ServerState>>,
+) -> Result<String, String> {
     with_doc(&args, state, |entry| {
         let report = crate::compliance_report::run_compliance_report(&entry.doc, None);
         Ok(serde_json::to_string(&report).unwrap())
@@ -781,7 +830,8 @@ fn tool_pdf_compliance_check(args: Value, state: &Arc<Mutex<ServerState>>) -> Re
 
 fn tool_pdf_sign_status(args: Value, state: &Arc<Mutex<ServerState>>) -> Result<String, String> {
     with_doc(&args, state, |entry| {
-        let bytes = std::fs::read(&entry.path).map_err(|e| format!("read {:?}: {e}", entry.path))?;
+        let bytes =
+            std::fs::read(&entry.path).map_err(|e| format!("read {:?}: {e}", entry.path))?;
         let reports = tpt_pdf_generation::signatures::signature_status(&bytes, &entry.doc)
             .map_err(|e| format!("signature check failed: {e}"))?;
         let signatures: Vec<Value> = reports
@@ -843,7 +893,8 @@ fn tool_pdf_redact(args: Value) -> Result<String, String> {
     let written = tpt_pdf_core::redact::commit(&mut doc, &redactions)
         .map_err(|e| format!("redact failed: {e}"))?;
     let mut buf = Vec::new();
-    doc.save(&mut buf).map_err(|e| format!("serialise failed: {e}"))?;
+    doc.save(&mut buf)
+        .map_err(|e| format!("serialise failed: {e}"))?;
     std::fs::write(&output, buf).map_err(|e| format!("write {output:?}: {e}"))?;
 
     Ok(serde_json::to_string(&json!({
@@ -901,13 +952,18 @@ mod phase11_tests {
         let mut pages = lopdf::Dictionary::new();
         pages.set("Type", lopdf::Object::Name(b"Pages".to_vec()));
         pages.set("Count", lopdf::Object::Integer(1));
-        pages.set("Kids", lopdf::Object::Array(vec![lopdf::Object::Reference(page_id)]));
-        doc.objects.insert(pages_id, lopdf::Object::Dictionary(pages));
+        pages.set(
+            "Kids",
+            lopdf::Object::Array(vec![lopdf::Object::Reference(page_id)]),
+        );
+        doc.objects
+            .insert(pages_id, lopdf::Object::Dictionary(pages));
         let mut catalog = lopdf::Dictionary::new();
         catalog.set("Type", lopdf::Object::Name(b"Catalog".to_vec()));
         catalog.set("Pages", lopdf::Object::Reference(pages_id));
         let catalog_id = doc.add_object(lopdf::Object::Dictionary(catalog));
-        doc.trailer.set("Root", lopdf::Object::Reference(catalog_id));
+        doc.trailer
+            .set("Root", lopdf::Object::Reference(catalog_id));
         let mut buf = Vec::new();
         doc.save_to(&mut buf).unwrap();
         buf
@@ -932,7 +988,11 @@ mod phase11_tests {
 
     /// Parse the JSON text payload of a successful tools/call response.
     fn payload(resp: &Value) -> Value {
-        assert_eq!(resp["result"]["isError"], json!(false), "tool error: {resp}");
+        assert_eq!(
+            resp["result"]["isError"],
+            json!(false),
+            "tool error: {resp}"
+        );
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         serde_json::from_str(text).unwrap()
     }
@@ -985,7 +1045,10 @@ mod phase11_tests {
     fn pdf_tables_returns_tables_array() {
         let dir = tempfile::tempdir().unwrap();
         let path = write_temp_pdf(dir.path(), "tables.pdf");
-        let resp = session(&[open(1, &path), call(2, "pdf_tables", json!({"doc_id": "doc_0"}))]);
+        let resp = session(&[
+            open(1, &path),
+            call(2, "pdf_tables", json!({"doc_id": "doc_0"})),
+        ]);
         let v = payload(&resp[1]);
         assert!(v["tables"].is_array());
     }
@@ -994,7 +1057,10 @@ mod phase11_tests {
     fn pdf_to_markdown_returns_markdown() {
         let dir = tempfile::tempdir().unwrap();
         let path = write_temp_pdf(dir.path(), "md.pdf");
-        let resp = session(&[open(1, &path), call(2, "pdf_to_markdown", json!({"doc_id": "doc_0"}))]);
+        let resp = session(&[
+            open(1, &path),
+            call(2, "pdf_to_markdown", json!({"doc_id": "doc_0"})),
+        ]);
         let md = payload(&resp[1])["markdown"].as_str().unwrap().to_string();
         assert!(md.contains("PDF Document"), "markdown was {md:?}");
     }
@@ -1071,7 +1137,11 @@ mod phase11_tests {
     fn pdf_redact_rejects_malformed_rect() {
         let dir = tempfile::tempdir().unwrap();
         let input = write_temp_pdf(dir.path(), "bad.pdf");
-        let output = dir.path().join("bad_out.pdf").to_string_lossy().into_owned();
+        let output = dir
+            .path()
+            .join("bad_out.pdf")
+            .to_string_lossy()
+            .into_owned();
         let resp = session(&[call(
             1,
             "pdf_redact",

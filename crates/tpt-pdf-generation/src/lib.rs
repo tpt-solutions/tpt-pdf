@@ -27,11 +27,11 @@ mod der;
 mod embedder;
 mod font_program;
 pub mod preflight;
-mod signer;
 pub mod signatures;
+mod signer;
 mod structtree;
-mod type1;
 pub mod to_unicode;
+mod type1;
 pub mod watermark;
 
 pub use builder::{
@@ -44,10 +44,12 @@ pub use compliance::{
 };
 pub use embedder::{EmbeddedFont, FontEmbedder};
 pub use font_program::{embed_true_type, EmbeddedFontObjects, EmbeddedGlyph, FontProgram};
-pub use signer::{DigitalSigner, PrivateKey, SignatureStatus, X509Certificate};
+pub use preflight::{
+    run_preflight, PreflightConfig, PreflightIssue, PreflightKind, PreflightReport,
+};
 pub use signatures::{signature_status, SignatureReport};
-pub use preflight::{run_preflight, PreflightConfig, PreflightIssue, PreflightKind, PreflightReport};
+pub use signer::{DigitalSigner, PrivateKey, SignatureStatus, X509Certificate};
 pub use structtree::build_structure_tree;
 pub use to_unicode::{add_missing_to_unicode, ToUnicodeReport};
-pub use watermark::{apply_bates_numbering, apply_text_watermark, Watermark};
 pub use tpt_pdf_core::{PdfError, PdfResult};
+pub use watermark::{apply_bates_numbering, apply_text_watermark, Watermark};

@@ -134,7 +134,14 @@ pub fn run_preflight(doc: &PdfDocument, config: &PreflightConfig) -> PdfResult<P
         }
         let (page_w_pt, page_h_pt) = media_box(page_dict);
         let page_max = page_w_pt.max(page_h_pt);
-        check_images(inner, page_dict, page_num, page_max, config.min_image_ppi, &mut report);
+        check_images(
+            inner,
+            page_dict,
+            page_num,
+            page_max,
+            config.min_image_ppi,
+            &mut report,
+        );
     }
 
     Ok(report)
@@ -184,10 +191,20 @@ fn collect_available_font_names(
     use std::collections::HashSet;
     let mut set = HashSet::new();
     let standard_14: &[&[u8]] = &[
-        b"Helvetica", b"Helvetica-Bold", b"Helvetica-Oblique", b"Helvetica-BoldOblique",
-        b"Times-Roman", b"Times-Bold", b"Times-Italic", b"Times-BoldItalic",
-        b"Courier", b"Courier-Bold", b"Courier-Oblique", b"Courier-BoldOblique",
-        b"Symbol", b"ZapfDingbats",
+        b"Helvetica",
+        b"Helvetica-Bold",
+        b"Helvetica-Oblique",
+        b"Helvetica-BoldOblique",
+        b"Times-Roman",
+        b"Times-Bold",
+        b"Times-Italic",
+        b"Times-BoldItalic",
+        b"Courier",
+        b"Courier-Bold",
+        b"Courier-Oblique",
+        b"Courier-BoldOblique",
+        b"Symbol",
+        b"ZapfDingbats",
     ];
     for page_id in page_ids {
         let page = match inner.get_object(*page_id) {
@@ -218,8 +235,8 @@ fn collect_available_font_names(
                     }
                     // Any Type0 / Type1 / TrueType / CIDFont with a
                     // /FontDescriptor is treated as embedded.
-                    let has_descriptor = matches!(font_dict.get(b"FontDescriptor"),
-                        Ok(Object::Reference(_)));
+                    let has_descriptor =
+                        matches!(font_dict.get(b"FontDescriptor"), Ok(Object::Reference(_)));
                     let is_cff = matches!(font_dict.get(b"Subtype"),
                         Ok(Object::Name(n)) if n == b"Type0" || n == b"Type1" || n == b"TrueType");
                     if has_descriptor || is_cff {
@@ -252,7 +269,9 @@ fn check_fonts(
             report.issues.push(PreflightIssue {
                 page_1_indexed: page_num,
                 kind: PreflightKind::MissingFont,
-                detail: format!("font {name_str} has no FontDescriptor and is not in the standard 14"),
+                detail: format!(
+                    "font {name_str} has no FontDescriptor and is not in the standard 14"
+                ),
             });
         }
     }
@@ -274,12 +293,12 @@ fn check_color_spaces(page_dict: &Dictionary, page_num: usize, report: &mut Pref
             if let Some(Object::Name(cs_name)) = arr.first() {
                 let cs = String::from_utf8_lossy(cs_name).into_owned();
                 if matches!(cs.as_str(), "DeviceRGB" | "DeviceGray" | "CalRGB" | "Lab") {
-                        report.issues.push(PreflightIssue {
-                            page_1_indexed: page_num,
-                            kind: PreflightKind::NonCmykColor,
-                            detail: format!("color space {cs} for {name_str} is not CMYK"),
-                        });
-                    }
+                    report.issues.push(PreflightIssue {
+                        page_1_indexed: page_num,
+                        kind: PreflightKind::NonCmykColor,
+                        detail: format!("color space {cs} for {name_str} is not CMYK"),
+                    });
+                }
             }
         } else if let Object::Name(cs_name) = value {
             let cs = String::from_utf8_lossy(cs_name).into_owned();
@@ -331,7 +350,9 @@ fn check_images(
             }
             let width = num(xobj_dict, b"Width");
             let height = num(xobj_dict, b"Height");
-            let (Some(w), Some(h)) = (width, height) else { continue };
+            let (Some(w), Some(h)) = (width, height) else {
+                continue;
+            };
             report.images_checked += 1;
             // PPI estimate: assume the image fills the page's largest
             // dimension. (We can't know the displayed size without
@@ -341,9 +362,7 @@ fn check_images(
                 report.issues.push(PreflightIssue {
                     page_1_indexed: page_num,
                     kind: PreflightKind::LowResolutionImage,
-                    detail: format!(
-                        "{name_str} is {w}x{h}, estimated {ppi:.0} PPI < {min_ppi}"
-                    ),
+                    detail: format!("{name_str} is {w}x{h}, estimated {ppi:.0} PPI < {min_ppi}"),
                 });
             }
         }
@@ -405,7 +424,14 @@ mod tests {
         let report = run_preflight(&doc, &PreflightConfig::default()).unwrap();
         // No color space dicts on a builder-generated PDF, so the
         // color-space check should be empty. Fonts: F1 is embedded.
-        assert!(report.issue_counts().get("missing_font").copied().unwrap_or(0) <= 1);
+        assert!(
+            report
+                .issue_counts()
+                .get("missing_font")
+                .copied()
+                .unwrap_or(0)
+                <= 1
+        );
     }
 
     #[test]

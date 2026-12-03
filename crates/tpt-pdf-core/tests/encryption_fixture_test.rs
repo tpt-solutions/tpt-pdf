@@ -75,8 +75,8 @@ fn wrong_password_is_rejected_for_every_revision() {
     ] {
         let bytes = load_fixture(name);
         let mut doc = PdfDocument::load(&bytes).expect("load");
-        let err = decrypt_document(&mut doc, "not-the-password")
-            .expect_err("wrong password must fail");
+        let err =
+            decrypt_document(&mut doc, "not-the-password").expect_err("wrong password must fail");
         assert!(
             format!("{err:?}").contains("Invalid password"),
             "{name}: unexpected error {err:?}"

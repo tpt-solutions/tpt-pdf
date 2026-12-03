@@ -7,7 +7,10 @@ use tpt_pdf_generation::{
 };
 
 use crate::error::ErrorCode;
-use crate::{run_ffi, write_err, BuilderInner, DocumentInner, PageBuilderInner, PdfBuilder, PdfDocument, PdfPageBuilder};
+use crate::{
+    run_ffi, write_err, BuilderInner, DocumentInner, PageBuilderInner, PdfBuilder, PdfDocument,
+    PdfPageBuilder,
+};
 
 /// Create a new, empty document builder. Free with
 /// [`crate::tpt_pdf_builder_free`] or finalize with
@@ -117,11 +120,14 @@ pub unsafe extern "C" fn tpt_pdf_page_builder_add_text(
             italic: false,
             underline: false,
         };
-        (*(p as *mut PageBuilderInner)).0.content.push(ContentElement::Text {
-            text: text.to_string(),
-            style,
-            position: Point { x, y },
-        });
+        (*(p as *mut PageBuilderInner))
+            .0
+            .content
+            .push(ContentElement::Text {
+                text: text.to_string(),
+                style,
+                position: Point { x, y },
+            });
         Ok(0)
     })
     .map(|_| 0)
@@ -160,14 +166,17 @@ pub unsafe extern "C" fn tpt_pdf_page_builder_add_rect(
         } else {
             None
         };
-        (*(p as *mut PageBuilderInner)).0.content.push(ContentElement::Rectangle {
-            rect: tpt_pdf_core::object::Rect::new(x1, y1, x2, y2),
-            style: ShapeStyle {
-                fill,
-                stroke,
-                stroke_width,
-            },
-        });
+        (*(p as *mut PageBuilderInner))
+            .0
+            .content
+            .push(ContentElement::Rectangle {
+                rect: tpt_pdf_core::object::Rect::new(x1, y1, x2, y2),
+                style: ShapeStyle {
+                    fill,
+                    stroke,
+                    stroke_width,
+                },
+            });
         Ok(0)
     })
     .map(|_| 0)
@@ -191,14 +200,17 @@ pub unsafe extern "C" fn tpt_pdf_page_builder_add_line(
             write_err(slot, b"null page".to_vec());
             return Err(ErrorCode::InvalidArgument);
         }
-        (*(p as *mut PageBuilderInner)).0.content.push(ContentElement::Line {
-            start: Point { x: x1, y: y1 },
-            end: Point { x: x2, y: y2 },
-            style: LineStyle {
-                width,
-                color: tpt_pdf_generation::Color::rgb(r, g, b),
-            },
-        });
+        (*(p as *mut PageBuilderInner))
+            .0
+            .content
+            .push(ContentElement::Line {
+                start: Point { x: x1, y: y1 },
+                end: Point { x: x2, y: y2 },
+                style: LineStyle {
+                    width,
+                    color: tpt_pdf_generation::Color::rgb(r, g, b),
+                },
+            });
         Ok(0)
     })
     .map(|_| 0)
@@ -233,12 +245,15 @@ pub unsafe extern "C" fn tpt_pdf_page_builder_add_image(
         }
         let slice = std::slice::from_raw_parts(rgba, rgba_len);
         let data = ImageData::from_rgba(width, height, slice.to_vec());
-        (*(p as *mut PageBuilderInner)).0.content.push(ContentElement::Image {
-            image: data,
-            position: Point { x, y },
-            width: draw_width,
-            height: draw_height,
-        });
+        (*(p as *mut PageBuilderInner))
+            .0
+            .content
+            .push(ContentElement::Image {
+                image: data,
+                position: Point { x, y },
+                width: draw_width,
+                height: draw_height,
+            });
         Ok(0)
     })
     .map(|_| 0)

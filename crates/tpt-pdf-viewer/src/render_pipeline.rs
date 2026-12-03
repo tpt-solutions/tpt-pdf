@@ -719,7 +719,10 @@ fn worker_loop(
             let mut guard = inner.lock().expect("RenderPool mutex poisoned");
             guard.completed.push_back(CompletedJob { request, result });
         }
-        cv.notify_one();
+        // The same condvar wakes idle workers and threads waiting for results.
+        // notify_one can wake an idle worker instead of the waiting caller,
+        // which then sleeps until its timeout. Wake everyone.
+        cv.notify_all();
     }
 }
 
@@ -738,9 +741,8 @@ fn run_job(
         });
     }
     let page = doc.get_page(request.page_number)?;
-    let bitmap = render_page_or_tile(doc, &page, request.dpi, request.tile)?;
-    let page_pixel_width = bitmap.width;
-    let page_pixel_height = bitmap.height;
+    let (bitmap, (page_pixel_width, page_pixel_height)) =
+        render_page_or_tile(doc, &page, request.dpi, request.tile)?;
     let cached_bitmap = Bitmap {
         width: bitmap.width,
         height: bitmap.height,
@@ -755,19 +757,26 @@ fn run_job(
     })
 }
 
+/// Render a full page, or only one tile of it. A tile is rendered directly
+/// from its region, so the cost follows the tile size rather than the page.
+/// Returns the bitmap and the full page size in device pixels at `dpi`.
 fn render_page_or_tile(
     doc: &PdfDocument,
     page: &Page,
     dpi: f64,
     tile: Option<TileSpec>,
-) -> tpt_pdf_core::PdfResult<Bitmap> {
-    let full = PageRenderer::new().render_to_bitmap(doc, page, dpi)?;
+) -> tpt_pdf_core::PdfResult<(Bitmap, (u32, u32))> {
+    let renderer = PageRenderer::new();
     match tile {
-        None => Ok(full),
+        None => {
+            let full = renderer.render_to_bitmap(doc, page, dpi)?;
+            let size = (full.width, full.height);
+            Ok((full, size))
+        }
         Some(t) => {
-            let page_w = full.width;
-            let page_h = full.height;
-            Ok(render_tile(&full, page_w, page_h, t))
+            let size = tpt_pdf_render::page::page_pixel_size(page, dpi);
+            let region = renderer.render_region(doc, page, dpi, (t.x, t.y, t.width, t.height))?;
+            Ok((region, size))
         }
     }
 }

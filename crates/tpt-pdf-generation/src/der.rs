@@ -53,7 +53,10 @@ fn push_length(out: &mut Vec<u8>, len: usize) {
         out.push(len as u8);
     } else {
         let bytes = len.to_be_bytes();
-        let first = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len() - 1);
+        let first = bytes
+            .iter()
+            .position(|&b| b != 0)
+            .unwrap_or(bytes.len() - 1);
         out.push(0x80 | (bytes.len() - first) as u8);
         out.extend_from_slice(&bytes[first..]);
     }
@@ -109,7 +112,6 @@ pub(crate) fn bit_string(bytes: &[u8]) -> Vec<u8> {
     content.extend_from_slice(bytes);
     tlv(TAG_BIT_STRING, &content)
 }
-
 
 pub(crate) fn utf8_string(value: &str) -> Vec<u8> {
     tlv(0x0C, value.as_bytes())
@@ -224,12 +226,8 @@ pub(crate) fn parse_utc_time(content: &[u8]) -> Option<OffsetDateTime> {
     let year = if yy < 50 { 2000 + yy } else { 1900 + yy } as i32;
     let month = time::Month::try_from(num(2..4)? as u8).ok()?;
     let date = time::Date::from_calendar_date(year, month, num(4..6)? as u8).ok()?;
-    let time = time::Time::from_hms(
-        num(6..8)? as u8,
-        num(8..10)? as u8,
-        num(10..12)? as u8,
-    )
-    .ok()?;
+    let time =
+        time::Time::from_hms(num(6..8)? as u8, num(8..10)? as u8, num(10..12)? as u8).ok()?;
     Some(time::PrimitiveDateTime::new(date, time).assume_utc())
 }
 

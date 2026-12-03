@@ -25,9 +25,7 @@ fn arial_or_skip() -> Option<Vec<u8>> {
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     ];
-    CANDIDATES
-        .iter()
-        .find_map(|p| std::fs::read(p).ok())
+    CANDIDATES.iter().find_map(|p| std::fs::read(p).ok())
 }
 
 // -------------------------------------------------------------- hinting tests
@@ -101,7 +99,10 @@ fn subpixel_rgb_differs_from_greyscale() {
         let b = rgb.data[i * 3 + 2];
         r != g || g != b || r != b
     });
-    assert!(any_per_channel_diff, "subpixel pass produced uniform coverage");
+    assert!(
+        any_per_channel_diff,
+        "subpixel pass produced uniform coverage"
+    );
 }
 
 #[test]
@@ -265,8 +266,8 @@ fn type0_resolver_drives_cff_charstring_lookup_chain() {
     let mut cff: Vec<u8> = vec![0x01, 0x00, 0x04, 0x04];
     cff.extend_from_slice(&[0x00, 0x00]);
     cff.extend_from_slice(&[0x00, 0x01, 0x01, 0x01, 0x04, 153, 12, 36]); // charstrings @ 14
-    // CharStrings INDEX: glyph 0 = endchar (1 byte), glyph 1 = rmoveto
-    // (10 20) + endchar (4 bytes total). Offsets [1,2,6].
+                                                                         // CharStrings INDEX: glyph 0 = endchar (1 byte), glyph 1 = rmoveto
+                                                                         // (10 20) + endchar (4 bytes total). Offsets [1,2,6].
     cff.extend_from_slice(&[0x00, 0x02, 0x01, 0x01, 0x02, 0x06, 14, 149, 159, 21, 14]);
 
     let resolver = Type0Resolver::new(&[], cff, &[]).expect("resolver");

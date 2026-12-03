@@ -677,7 +677,12 @@ pub fn rgb_to_cmyk(r: f64, g: f64, b: f64) -> [f64; 4] {
         return [0.0, 0.0, 0.0, 1.0];
     }
     let inv = 1.0 - k;
-    [(1.0 - r - k) / inv, (1.0 - g - k) / inv, (1.0 - b - k) / inv, k]
+    [
+        (1.0 - r - k) / inv,
+        (1.0 - g - k) / inv,
+        (1.0 - b - k) / inv,
+        k,
+    ]
 }
 
 /// Naive CMYK -> RGB, the inverse of [`rgb_to_cmyk`]: `R = (1 - C)(1 - K)`.
@@ -688,7 +693,11 @@ pub fn cmyk_to_rgb(c: f64, m: f64, y: f64, k: f64) -> [f64; 3] {
         y.clamp(0.0, 1.0),
         k.clamp(0.0, 1.0),
     );
-    [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)]
+    [
+        (1.0 - c) * (1.0 - k),
+        (1.0 - m) * (1.0 - k),
+        (1.0 - y) * (1.0 - k),
+    ]
 }
 
 /// Color manager state: parsed ICC profiles and resolved tint transforms.

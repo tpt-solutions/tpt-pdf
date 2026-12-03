@@ -19,8 +19,9 @@
 //! - [`DisplayMode`] — single-page or continuous-scroll.
 //! - [`RenderTargetSize`] — `FitWindow`, `FitWidth`, or a fixed DPI.
 
+use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tpt_pdf_core::{Page, PdfDocument, PdfError, PdfResult};
 use tpt_pdf_render::page::PageRenderer;
@@ -28,10 +29,12 @@ use tpt_pdf_render::target::Bitmap;
 
 use crate::editing::{EditingOverlay, FormFiller, PresentationMode, TextSelection};
 use crate::extras::UndoStack;
-use crate::navigation::{History, HistoryEntry, LinkTarget};
 use crate::measurement::{MeasurementController, MeasurementKind};
+use crate::navigation::{History, HistoryEntry, LinkTarget};
 use crate::ocr::{self, OcrEngine, OcrError, OcrPageResult};
-use crate::render_pipeline::{JobPriority, Prefetcher, RenderConfig, RenderPool, RenderedPage};
+use crate::render_pipeline::{
+    JobPriority, Prefetcher, RenderConfig, RenderPool, RenderedPage, TileGrid,
+};
 
 /// Display mode for the viewer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +188,10 @@ impl GpuRenderer {
     }
 }
 
+/// Pages on each side of the current page that stay in the render cache
+/// when the page changes. Pages outside this window are evicted (lazy loading).
+const LAZY_WINDOW: usize = 2;
+
 /// Number of undoable overlay edits kept per viewer.
 const UNDO_HISTORY_LIMIT: usize = 100;
 
@@ -255,17 +262,18 @@ impl PdfViewer {
     /// Run OCR on `page_1_indexed` at `dpi` using the active engine.
     /// The page is rendered to a bitmap internally; you don't need
     /// to call `render_to_bitmap` yourself.
-    pub fn ocr_page(
-        &self,
-        page_1_indexed: usize,
-        dpi: f64,
-    ) -> Result<OcrPageResult, OcrError> {
+    pub fn ocr_page(&self, page_1_indexed: usize, dpi: f64) -> Result<OcrPageResult, OcrError> {
         if page_1_indexed == 0 || page_1_indexed > self.page_count() {
             return Err(OcrError::Other(format!(
                 "page {page_1_indexed} out of range"
             )));
         }
-        ocr::ocr_page(&self.document, page_1_indexed, dpi, self.ocr_engine.as_ref())
+        ocr::ocr_page(
+            &self.document,
+            page_1_indexed,
+            dpi,
+            self.ocr_engine.as_ref(),
+        )
     }
 
     /// Total number of pages in the loaded document.
@@ -298,6 +306,7 @@ impl PdfViewer {
         // Prefetch queued around the old page is now stale; drop it so the
         // user's page is rendered first.
         self.pool.cancel_prefetch();
+        self.evict_distant_pages(LAZY_WINDOW);
         Ok(())
     }
 
@@ -506,9 +515,9 @@ impl PdfViewer {
         let dpi = self.effective_dpi() as f64;
         let focus = self.current_page + 1;
         self.prefetcher.update_focus(focus);
-        let candidates = self
-            .prefetcher
-            .suggested_pages(focus, self.page_count(), budget.saturating_add(1));
+        let candidates =
+            self.prefetcher
+                .suggested_pages(focus, self.page_count(), budget.saturating_add(1));
         let mut queued = 0;
         for page in candidates.into_iter().filter(|p| *p != focus).take(budget) {
             if self.pool.cached_page(page, dpi).is_some() {
@@ -524,6 +533,70 @@ impl PdfViewer {
     pub fn is_page_cached(&self, page_1_indexed: usize) -> bool {
         let dpi = self.effective_dpi() as f64;
         self.pool.cached_page(page_1_indexed, dpi).is_some()
+    }
+
+    /// Drop cached renders of pages further than `window` pages from the
+    /// current page. Pages are 1-indexed in the cache, as elsewhere.
+    fn evict_distant_pages(&self, window: usize) {
+        let cache = self.pool.cache();
+        let current = self.current_page;
+        for index in 0..self.page_count() {
+            if index.abs_diff(current) > window {
+                cache.invalidate_page(index + 1);
+            }
+        }
+    }
+
+    /// Render the tiles that cover the visible part of the current page, at
+    /// the current DPI, and wait up to `timeout` for all of them. Use this at
+    /// high zoom, where the page is larger than the window. When the whole
+    /// page fits in the window this returns no tiles. Each returned page has
+    /// its position in `request.tile`. Completions for other requests are
+    /// discarded here.
+    pub fn render_visible_tiles(
+        &mut self,
+        tile_size: u32,
+        timeout: Duration,
+    ) -> PdfResult<Vec<RenderedPage>> {
+        let dpi = self.effective_dpi() as f64;
+        let (page_w, page_h) = self.current_page_pixel_size();
+        let (win_w, win_h) = (self.renderer.width(), self.renderer.height());
+        if page_w <= win_w && page_h <= win_h {
+            return Ok(Vec::new());
+        }
+        let vp = self.viewport;
+        let view = (
+            vp.x.max(0.0) as u32,
+            vp.y.max(0.0) as u32,
+            win_w,
+            win_h,
+        );
+        let mut pending: HashSet<u64> = HashSet::new();
+        for spec in TileGrid::new(page_w, page_h, tile_size).tiles_in(view) {
+            pending.insert(self.pool.submit_tile(
+                self.current_page + 1,
+                dpi,
+                spec,
+                JobPriority::User,
+            ));
+        }
+        let mut tiles = Vec::new();
+        let deadline = Instant::now() + timeout;
+        while !pending.is_empty() {
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(PdfError::Viewer(format!(
+                    "{} tile(s) did not finish within the timeout",
+                    pending.len()
+                )));
+            }
+            for page in self.pool.wait_for_completion(deadline - now) {
+                if pending.remove(&page.request.request_id) {
+                    tiles.push(page);
+                }
+            }
+        }
+        Ok(tiles)
     }
 
     /// Render the current page using the background render pool and

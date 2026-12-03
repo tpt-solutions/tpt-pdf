@@ -212,7 +212,10 @@ fn build_shared_strings(shared: &[String]) -> String {
         shared.len()
     ));
     for v in shared {
-        s.push_str(&format!("<si><t xml:space=\"preserve\">{}</t></si>", xml_escape(v)));
+        s.push_str(&format!(
+            "<si><t xml:space=\"preserve\">{}</t></si>",
+            xml_escape(v)
+        ));
     }
     s.push_str("</sst>");
     s
@@ -230,10 +233,7 @@ fn build_sheets(indices: &[Vec<Vec<u32>>]) -> String {
             // per-table column indices reset for readability.
             for (col, &si) in row.iter().enumerate() {
                 let cell_ref = format!("{}{}", col_letter(col), ci + 1);
-                s.push_str(&format!(
-                    "<c r=\"{}\" t=\"s\"><v>{}</v></c>",
-                    cell_ref, si
-                ));
+                s.push_str(&format!("<c r=\"{}\" t=\"s\"><v>{}</v></c>", cell_ref, si));
             }
         }
         s.push_str("</row>");
@@ -258,7 +258,9 @@ fn build_workbook(sheet_count: usize) -> String {
 
 fn build_workbook_rels(sheet_count: usize) -> String {
     let mut s = String::from(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#);
-    s.push_str(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#);
+    s.push_str(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+    );
     s.push_str(r#"<Relationship Id="rId1" Target="sharedStrings.xml"/>"#);
     for i in 1..=sheet_count.max(1) {
         s.push_str(&format!(
@@ -296,8 +298,9 @@ fn build_root_rels() -> String {
 mod tests {
     use std::io::Read;
 
-    use super::{col_letter, csv_escape, table_to_csv, tables_to_csv, tables_to_xlsx_bytes,
-                xml_escape};
+    use super::{
+        col_letter, csv_escape, table_to_csv, tables_to_csv, tables_to_xlsx_bytes, xml_escape,
+    };
     use crate::extractor::{Table, TableCell};
     use tpt_pdf_core::object::Rect;
 
@@ -402,7 +405,14 @@ mod tests {
         let cursor = std::io::Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor).expect("zip opens");
         let names: Vec<String> = (0..archive.len())
-            .map(|i| archive.by_index(i).unwrap().name().expect("entry name").to_string())
+            .map(|i| {
+                archive
+                    .by_index(i)
+                    .unwrap()
+                    .name()
+                    .expect("entry name")
+                    .to_string()
+            })
             .collect();
         assert!(names.contains(&"[Content_Types].xml".to_string()));
         assert!(names.contains(&"xl/workbook.xml".to_string()));

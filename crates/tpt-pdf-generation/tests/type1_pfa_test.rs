@@ -84,8 +84,7 @@ fn embed(bytes: &[u8]) -> (Document, (u32, u16), Vec<i64>) {
 fn fixture_path() -> std::path::PathBuf {
     match std::env::var_os("TPT_PDF_TYPE1_FIXTURE") {
         Some(p) => std::path::PathBuf::from(p),
-        None => std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/tptest.pfb"),
+        None => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tptest.pfb"),
     }
 }
 
@@ -94,8 +93,7 @@ fn embed_type1_pfa_matches_pfb() {
     let path = fixture_path();
     let pfb = std::fs::read(&path)
         .unwrap_or_else(|e| panic!("reading Type 1 fixture {}: {e}", path.display()));
-    let pfa = pfb_to_pfa(&pfb)
-        .unwrap_or_else(|| panic!("{} is not a PFB", path.display()));
+    let pfa = pfb_to_pfa(&pfb).unwrap_or_else(|| panic!("{} is not a PFB", path.display()));
 
     // Write the PFA into a temporary directory and read it back, so the test
     // exercises the same file-based path a caller would use.
@@ -104,15 +102,24 @@ fn embed_type1_pfa_matches_pfb() {
     let pfa_path = dir.join("fixture.pfa");
     std::fs::write(&pfa_path, &pfa).expect("write PFA");
     let pfa_bytes = std::fs::read(&pfa_path).expect("read PFA back");
-    assert!(pfa_bytes.starts_with(b"%!"), "PFA must start with the PostScript header");
+    assert!(
+        pfa_bytes.starts_with(b"%!"),
+        "PFA must start with the PostScript header"
+    );
 
     let (pfb_doc, pfb_font_id, pfb_widths) = embed(&pfb);
     let (mut doc, font_id, widths) = embed(&pfa_bytes);
 
     // Same glyph metrics from either container.
     assert_eq!(widths.len(), 95, "Widths must cover codes 32..=126");
-    assert_eq!(widths, pfb_widths, "PFA and PFB must yield identical Widths");
-    assert!(widths.iter().any(|w| *w > 0), "at least one glyph width must be non-zero");
+    assert_eq!(
+        widths, pfb_widths,
+        "PFA and PFB must yield identical Widths"
+    );
+    assert!(
+        widths.iter().any(|w| *w > 0),
+        "at least one glyph width must be non-zero"
+    );
 
     let font = dict_of(&doc, font_id);
     assert_eq!(name_of(font, b"Subtype"), b"Type1");
@@ -121,9 +128,17 @@ fn embed_type1_pfa_matches_pfb() {
     // tall, so the descriptor must say 100, not the 700 fallback.
     let descriptor = dict_of(
         &doc,
-        font.get(b"FontDescriptor").and_then(Object::as_reference).expect("descriptor"),
+        font.get(b"FontDescriptor")
+            .and_then(Object::as_reference)
+            .expect("descriptor"),
     );
-    assert_eq!(descriptor.get(b"CapHeight").and_then(Object::as_i64).unwrap(), 100);
+    assert_eq!(
+        descriptor
+            .get(b"CapHeight")
+            .and_then(Object::as_i64)
+            .unwrap(),
+        100
+    );
 
     // ToUnicode carries a bfchar section.
     let to_unicode_ref = font
@@ -156,13 +171,19 @@ fn embed_type1_pfa_matches_pfb() {
             .unwrap_or_else(|_| panic!("FontFile missing /{}", String::from_utf8_lossy(key)))
     };
     let (l1, l2, l3) = (length(b"Length1"), length(b"Length2"), length(b"Length3"));
-    assert!(l1 > 0 && l2 > 0 && l3 >= 0, "lengths {l1}/{l2}/{l3} out of range");
+    assert!(
+        l1 > 0 && l2 > 0 && l3 >= 0,
+        "lengths {l1}/{l2}/{l3} out of range"
+    );
     assert_eq!(
         l1 + l2 + l3,
         file.content.len() as i64,
         "Length1 + Length2 + Length3 must equal the FontFile payload"
     );
-    assert!(file.content.starts_with(b"%!"), "FontFile payload must start with the header");
+    assert!(
+        file.content.starts_with(b"%!"),
+        "FontFile payload must start with the header"
+    );
     let eexec_start = l1 as usize;
     let eexec = &file.content[eexec_start..eexec_start + l2 as usize];
     assert!(
@@ -184,8 +205,16 @@ fn embed_type1_pfa_matches_pfb() {
             .and_then(Object::as_reference)
             .expect("PFB FontFile")
     });
-    let pfb_l1 = pfb_file.dict.get(b"Length1").and_then(Object::as_i64).unwrap();
-    let pfb_l2 = pfb_file.dict.get(b"Length2").and_then(Object::as_i64).unwrap();
+    let pfb_l1 = pfb_file
+        .dict
+        .get(b"Length1")
+        .and_then(Object::as_i64)
+        .unwrap();
+    let pfb_l2 = pfb_file
+        .dict
+        .get(b"Length2")
+        .and_then(Object::as_i64)
+        .unwrap();
     assert_eq!(
         eexec,
         &pfb_file.content[pfb_l1 as usize..(pfb_l1 + pfb_l2) as usize],
@@ -226,7 +255,11 @@ fn embed_type1_pfa_matches_pfb() {
     let reloaded = Document::load_mem(&out).expect("lopdf reload of PFA-embedded document");
     assert_eq!(reloaded.get_pages().len(), 1);
     assert!(
-        reloaded.get_object(font_id).expect("font survives round trip").as_dict().is_ok(),
+        reloaded
+            .get_object(font_id)
+            .expect("font survives round trip")
+            .as_dict()
+            .is_ok(),
         "font object is a dictionary"
     );
 }

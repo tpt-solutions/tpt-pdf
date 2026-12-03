@@ -67,7 +67,10 @@ fn verify_bytes_reports_valid_signature_with_timestamp() {
     let status = signer.verify_bytes(&bytes, &doc).expect("verify_bytes");
     assert!(status.is_valid);
     assert_eq!(status.signer, "tpt-pdf Test Signer");
-    assert!(status.timestamp.is_some(), "signingTime is read from signedAttrs");
+    assert!(
+        status.timestamp.is_some(),
+        "signingTime is read from signedAttrs"
+    );
     assert_eq!(status.certificate_chain.len(), 1);
     assert_eq!(status.certificate_chain[0].der, signer.certificate.der);
 }
@@ -146,7 +149,16 @@ fn openssl_cms_verify_accepts_detached_signature() {
     // messageDigest over the detached content are still checked.
     let out_path = dir.path().join("verified.bin");
     let verify = Command::new("openssl")
-        .args(["cms", "-verify", "-noverify", "-binary", "-inform", "DER", "-purpose", "any"])
+        .args([
+            "cms",
+            "-verify",
+            "-noverify",
+            "-binary",
+            "-inform",
+            "DER",
+            "-purpose",
+            "any",
+        ])
         .arg("-in")
         .arg(&cms_path)
         .arg("-content")

@@ -12,6 +12,7 @@
 
 use lopdf::{Dictionary, Object};
 use tempfile::NamedTempFile;
+use tpt_pdf_intelligence::content_stream::{FillRule, PdfOperator, ShadingRef};
 use tpt_pdf_render::{
     color::Color,
     executor::{GraphicsState, Matrix, OperatorExecutor, Path, PathSegment, RenderResources},
@@ -19,7 +20,6 @@ use tpt_pdf_render::{
     render_pattern, render_shading, render_shading_into_target, Bitmap, BitmapRenderTarget,
     PaintOptions, PatternCache, RenderTarget,
 };
-use tpt_pdf_intelligence::content_stream::{FillRule, PdfOperator, ShadingRef};
 
 // -------------------------------------------------------------------- helpers
 
@@ -40,10 +40,8 @@ fn build_pdf_with_program(
     resources: &Dictionary,
 ) -> (lopdf::Document, lopdf::ObjectId) {
     let mut doc = lopdf::Document::with_version("1.7");
-    let mut content_stream = lopdf::Stream::new(
-        Dictionary::new(),
-        encode_program(program).into_bytes(),
-    );
+    let mut content_stream =
+        lopdf::Stream::new(Dictionary::new(), encode_program(program).into_bytes());
     content_stream
         .dict
         .set(b"Filter", Object::Name(b"FlateDecode".to_vec()));
@@ -64,7 +62,10 @@ fn build_pdf_with_program(
     let page_id = doc.add_object(page_dict);
     let pages_dict = Dictionary::from_iter(vec![
         (b"Type".to_vec(), Object::Name(b"Pages".to_vec())),
-        (b"Kids".to_vec(), Object::Array(vec![Object::Reference(page_id)])),
+        (
+            b"Kids".to_vec(),
+            Object::Array(vec![Object::Reference(page_id)]),
+        ),
         (b"Count".to_vec(), Object::Integer(1)),
     ]);
     let pages_id = doc.add_object(pages_dict);
@@ -111,9 +112,7 @@ fn encode_op(op: &PdfOperator, out: &mut String) {
         Rectangle(x, y, w, h) => out.push_str(&format!("{x} {y} {w} {h} re")),
         Stroke => out.push('S'),
         Fill(rule) => out.push_str(if rule.0 == "EvenOdd" { "f*" } else { "f" }),
-        FillAndStroke(rule) => {
-            out.push_str(if rule.0 == "EvenOdd" { "B*" } else { "B" })
-        }
+        FillAndStroke(rule) => out.push_str(if rule.0 == "EvenOdd" { "B*" } else { "B" }),
         EndPath => out.push('n'),
         Clip(rule) => out.push_str(if rule.0 == "EvenOdd" { "W*" } else { "W" }),
         EvenOddClip => out.push_str("W*"),
@@ -125,7 +124,9 @@ fn encode_op(op: &PdfOperator, out: &mut String) {
 
 fn count_pixels_of_color(bmp: &Bitmap, pred: impl Fn(u8, u8, u8) -> bool) -> usize {
     bmp.data
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| pred(px[0], px[1], px[2]))
         .count()
 }
@@ -302,8 +303,22 @@ fn linear_shading_sampled_image_is_nonempty() {
             Object::Real(0.0),
         ]),
     );
-    sh.set(b"C0", Object::Array(vec![Object::Real(0.0), Object::Real(0.0), Object::Real(0.0)]));
-    sh.set(b"C1", Object::Array(vec![Object::Real(1.0), Object::Real(0.0), Object::Real(0.0)]));
+    sh.set(
+        b"C0",
+        Object::Array(vec![
+            Object::Real(0.0),
+            Object::Real(0.0),
+            Object::Real(0.0),
+        ]),
+    );
+    sh.set(
+        b"C1",
+        Object::Array(vec![
+            Object::Real(1.0),
+            Object::Real(0.0),
+            Object::Real(0.0),
+        ]),
+    );
     let shading_id = doc.add_object(sh);
     let resources = Dictionary::from_iter(vec![(
         b"Shading".to_vec(),
@@ -312,12 +327,7 @@ fn linear_shading_sampled_image_is_nonempty() {
             Object::Reference(shading_id),
         )])),
     )]);
-    let image = render_shading(
-        &doc,
-        Some(&resources),
-        &ShadingRef("Sh0".into()),
-    )
-    .expect("render");
+    let image = render_shading(&doc, Some(&resources), &ShadingRef("Sh0".into())).expect("render");
     assert!(image.width > 0 && image.height > 0);
     // First pixel should be black-ish (C0), last should be red-ish (C1).
     let first = &image.data[0..4];
@@ -343,8 +353,22 @@ fn radial_shading_mixes_c0_and_c1() {
             Object::Real(5.0),
         ]),
     );
-    sh.set(b"C0", Object::Array(vec![Object::Real(1.0), Object::Real(1.0), Object::Real(1.0)]));
-    sh.set(b"C1", Object::Array(vec![Object::Real(0.0), Object::Real(0.0), Object::Real(0.0)]));
+    sh.set(
+        b"C0",
+        Object::Array(vec![
+            Object::Real(1.0),
+            Object::Real(1.0),
+            Object::Real(1.0),
+        ]),
+    );
+    sh.set(
+        b"C1",
+        Object::Array(vec![
+            Object::Real(0.0),
+            Object::Real(0.0),
+            Object::Real(0.0),
+        ]),
+    );
     let shading_id = doc.add_object(sh);
     let resources = Dictionary::from_iter(vec![(
         b"Shading".to_vec(),
@@ -353,12 +377,7 @@ fn radial_shading_mixes_c0_and_c1() {
             Object::Reference(shading_id),
         )])),
     )]);
-    let image = render_shading(
-        &doc,
-        Some(&resources),
-        &ShadingRef("Sh0".into()),
-    )
-    .expect("render");
+    let image = render_shading(&doc, Some(&resources), &ShadingRef("Sh0".into())).expect("render");
     assert!(image.width > 0);
     // Centre pixel should be brighter than the far edge.
     let cx = (image.width / 2) as usize;
@@ -401,12 +420,7 @@ fn function_shading_falls_back_to_gray_when_unsupported() {
             Object::Reference(shading_id),
         )])),
     )]);
-    let image = render_shading(
-        &doc,
-        Some(&resources),
-        &ShadingRef("Sh0".into()),
-    )
-    .expect("render");
+    let image = render_shading(&doc, Some(&resources), &ShadingRef("Sh0".into())).expect("render");
     assert!(image.width > 0 && image.height > 0);
 }
 
@@ -416,10 +430,9 @@ fn function_shading_falls_back_to_gray_when_unsupported() {
 fn path_tessellator_and_rasterizer_produce_covered_pixels() {
     let pipeline = GraphicsPipeline::default();
     let path = rect_path(0.0, 0.0, 10.0, 10.0);
-    let tris = pipeline.path_tessellator.tessellate_fill(
-        &path,
-        tpt_pdf_render::pipeline::FillRule::Winding,
-    );
+    let tris = pipeline
+        .path_tessellator
+        .tessellate_fill(&path, tpt_pdf_render::pipeline::FillRule::Winding);
     assert!(!tris.is_empty());
     let mut bmp = Bitmap {
         width: 20,
@@ -440,19 +453,19 @@ fn path_tessellator_and_rasterizer_produce_covered_pixels() {
         )
         .unwrap();
     let painted = count_pixels_of_color(&bmp, |r, g, b| r < 200 && g < 200 && b < 200);
-    assert!(painted > 50, "expected a substantial painted area, got {painted}");
+    assert!(
+        painted > 50,
+        "expected a substantial painted area, got {painted}"
+    );
 }
 
 #[test]
 fn blender_under_normal_is_alpha_over() {
     let blended = BlendMode::Normal;
     let pipeline = GraphicsPipeline::default();
-    let out = pipeline.blender.blend(
-        [0.0, 0.0, 0.0, 1.0],
-        [1.0, 1.0, 1.0, 1.0],
-        blended,
-        1.0,
-    );
+    let out = pipeline
+        .blender
+        .blend([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0], blended, 1.0);
     assert!((out[0] - 1.0).abs() < 1e-6);
 }
 
@@ -479,10 +492,8 @@ fn tiling_pattern_render_produces_image() {
         ]),
         b"0 0 10 10 re f".to_vec(),
     );
-    pat.dict.set(
-        b"Resources",
-        Object::Dictionary(Dictionary::new()),
-    );
+    pat.dict
+        .set(b"Resources", Object::Dictionary(Dictionary::new()));
     let pat_id = doc.add_object(pat);
     let resources = Dictionary::from_iter(vec![(
         b"Pattern".to_vec(),
@@ -503,12 +514,11 @@ fn tiling_pattern_render_produces_image() {
 fn pattern_cache_returns_same_tile_for_repeated_lookups() {
     let mut doc = lopdf::Document::with_version("1.7");
     let mut pat = lopdf::Stream::new(
-        Dictionary::from_iter(vec![
-            (b"PatternType".to_vec(), Object::Integer(1)),
-        ]),
+        Dictionary::from_iter(vec![(b"PatternType".to_vec(), Object::Integer(1))]),
         b"0 0 1 1 re f".to_vec(),
     );
-    pat.dict.set(b"Resources", Object::Dictionary(Dictionary::new()));
+    pat.dict
+        .set(b"Resources", Object::Dictionary(Dictionary::new()));
     let pat_id = doc.add_object(pat);
     let resources = Dictionary::from_iter(vec![(
         b"Pattern".to_vec(),
@@ -567,8 +577,22 @@ fn paint_shading_by_ref_draws_into_bitmap() {
             Object::Real(0.0),
         ]),
     );
-    sh.set(b"C0", Object::Array(vec![Object::Real(1.0), Object::Real(0.0), Object::Real(0.0)]));
-    sh.set(b"C1", Object::Array(vec![Object::Real(0.0), Object::Real(1.0), Object::Real(0.0)]));
+    sh.set(
+        b"C0",
+        Object::Array(vec![
+            Object::Real(1.0),
+            Object::Real(0.0),
+            Object::Real(0.0),
+        ]),
+    );
+    sh.set(
+        b"C1",
+        Object::Array(vec![
+            Object::Real(0.0),
+            Object::Real(1.0),
+            Object::Real(0.0),
+        ]),
+    );
     let shading_id = doc.add_object(sh);
     let resources = Dictionary::from_iter(vec![(
         b"Shading".to_vec(),
@@ -588,7 +612,9 @@ fn paint_shading_by_ref_draws_into_bitmap() {
     let bmp = target.into_bitmap();
     let non_white = bmp
         .data
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| px[0] < 250 || px[1] < 250 || px[2] < 250)
         .count();
     assert!(non_white > 0, "shading produced no visible pixels");
@@ -612,8 +638,22 @@ fn can_load_and_render_a_pdf_with_a_clip_path_and_gradient() {
             Object::Real(0.0),
         ]),
     );
-    sh.set(b"C0", Object::Array(vec![Object::Real(1.0), Object::Real(0.0), Object::Real(0.0)]));
-    sh.set(b"C1", Object::Array(vec![Object::Real(0.0), Object::Real(0.0), Object::Real(1.0)]));
+    sh.set(
+        b"C0",
+        Object::Array(vec![
+            Object::Real(1.0),
+            Object::Real(0.0),
+            Object::Real(0.0),
+        ]),
+    );
+    sh.set(
+        b"C1",
+        Object::Array(vec![
+            Object::Real(0.0),
+            Object::Real(0.0),
+            Object::Real(1.0),
+        ]),
+    );
     // Give the gradient a y-extent so the sampled image isn't degenerate.
     sh.set(
         b"BBox",
@@ -652,7 +692,10 @@ fn can_load_and_render_a_pdf_with_a_clip_path_and_gradient() {
     let page_id = doc.add_object(page_dict);
     let pages_id = doc.add_object(Dictionary::from_iter(vec![
         (b"Type".to_vec(), Object::Name(b"Pages".to_vec())),
-        (b"Kids".to_vec(), Object::Array(vec![Object::Reference(page_id)])),
+        (
+            b"Kids".to_vec(),
+            Object::Array(vec![Object::Reference(page_id)]),
+        ),
         (b"Count".to_vec(), Object::Integer(1)),
     ]));
     let catalog_id = doc.add_object(Dictionary::from_iter(vec![
@@ -674,11 +717,25 @@ fn can_load_and_render_a_pdf_with_a_clip_path_and_gradient() {
     // pixels exist).
     let non_white = bmp
         .data
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| px[0] < 250 || px[1] < 250 || px[2] < 250)
         .count();
-    let red_count = bmp.data.as_chunks::<4>().0.iter().filter(|px| px[0] > 200 && px[2] < 50).count();
-    let blue_count = bmp.data.as_chunks::<4>().0.iter().filter(|px| px[0] < 50 && px[2] > 200).count();
+    let red_count = bmp
+        .data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] > 200 && px[2] < 50)
+        .count();
+    let blue_count = bmp
+        .data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] < 50 && px[2] > 200)
+        .count();
     eprintln!(
         "bmp {}x{}: non_white={non_white} red={red_count} blue={blue_count}",
         bmp.width, bmp.height

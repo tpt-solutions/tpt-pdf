@@ -437,11 +437,7 @@ impl OperatorExecutor {
             }
             Fill(rule) => {
                 if let Some(eo) = self.context.pending_clip {
-                    target.push_clip(
-                        &self.context.current_path,
-                        eo,
-                        self.fill_paint_options(),
-                    );
+                    target.push_clip(&self.context.current_path, eo, self.fill_paint_options());
                 } else {
                     self.paint_fill(target, rule.0 == "EvenOdd");
                 }
@@ -449,11 +445,7 @@ impl OperatorExecutor {
             }
             FillAndStroke(rule) => {
                 if let Some(eo) = self.context.pending_clip {
-                    target.push_clip(
-                        &self.context.current_path,
-                        eo,
-                        self.fill_paint_options(),
-                    );
+                    target.push_clip(&self.context.current_path, eo, self.fill_paint_options());
                 } else {
                     self.paint_fill(target, rule.0 == "EvenOdd");
                     self.paint_stroke(target);
@@ -462,11 +454,7 @@ impl OperatorExecutor {
             }
             EndPath => {
                 if let Some(eo) = self.context.pending_clip {
-                    target.push_clip(
-                        &self.context.current_path,
-                        eo,
-                        self.fill_paint_options(),
-                    );
+                    target.push_clip(&self.context.current_path, eo, self.fill_paint_options());
                 }
                 self.finish_path(target);
             }
@@ -575,8 +563,7 @@ impl OperatorExecutor {
     /// Resolves an `/OC /name` operand through the current resources and
     /// reports whether the group it names is off.
     fn oc_block_hidden(&mut self, name: &str, resources: &RenderResources) -> bool {
-        let Some(id) =
-            crate::optional_content::properties_ref(resources.doc, resources.dict, name)
+        let Some(id) = crate::optional_content::properties_ref(resources.doc, resources.dict, name)
         else {
             return false;
         };
@@ -612,9 +599,11 @@ impl OperatorExecutor {
         target: &mut impl RenderTarget,
     ) {
         match image_from_stream(stream) {
-            Some(XObjectData::Image { format, params, data }) => {
-                self.draw_decoded_image(format, &params, &data, target)
-            }
+            Some(XObjectData::Image {
+                format,
+                params,
+                data,
+            }) => self.draw_decoded_image(format, &params, &data, target),
             _ => self.draw_image_placeholder("inline image could not be decoded", target),
         }
     }
@@ -781,7 +770,9 @@ impl OperatorExecutor {
             return None;
         }
         let descendants = top_dict.get(b"DescendantFonts").ok()?;
-        let arr = resolve_lopdf_object(resources.doc, descendants).as_array().ok()?;
+        let arr = resolve_lopdf_object(resources.doc, descendants)
+            .as_array()
+            .ok()?;
         let first = arr.first()?;
         let desc = resolve_lopdf_dict(resources.doc, first)?;
         let desc_subtype = desc
@@ -820,8 +811,8 @@ impl OperatorExecutor {
             },
             None => Vec::new(),
         };
-        let resolver = crate::cidfont::Type0Resolver::new(&cmap_bytes, cff_bytes, &gid_map)
-            .map(Rc::new);
+        let resolver =
+            crate::cidfont::Type0Resolver::new(&cmap_bytes, cff_bytes, &gid_map).map(Rc::new);
         if resolver.is_none() {
             self.type0.insert(name, None);
         } else {
@@ -967,14 +958,10 @@ impl OperatorExecutor {
                         let pad = 1.0f32;
                         let left = (bounds.left() - pad).floor();
                         let top = (bounds.top() - pad).floor();
-                        let width =
-                            ((bounds.right() + pad).ceil() - left).max(1.0) as u32;
-                        let height =
-                            ((bounds.bottom() + pad).ceil() - top).max(1.0) as u32;
+                        let width = ((bounds.right() + pad).ceil() - left).max(1.0) as u32;
+                        let height = ((bounds.bottom() + pad).ceil() - top).max(1.0) as u32;
                         if let (Some(shifted), Some(mut pixmap)) = (
-                            path.transform(tiny_skia::Transform::from_translate(
-                                -left, -top,
-                            )),
+                            path.transform(tiny_skia::Transform::from_translate(-left, -top)),
                             tiny_skia::Pixmap::new(width, height),
                         ) {
                             let mut paint = tiny_skia::Paint::default();
@@ -1004,8 +991,7 @@ impl OperatorExecutor {
             // the CFF charstring interpreter in this phase). This is good
             // enough for fixed-width CJK; proportional CIDFonts would need
             // a CFF hmtx-style read, which is a future addition.
-            let m = Matrix::translation(self.state.font_size, 0.0)
-                .then(&self.context.text_matrix);
+            let m = Matrix::translation(self.state.font_size, 0.0).then(&self.context.text_matrix);
             self.context.text_matrix = m;
         }
         Ok(())
@@ -1105,9 +1091,18 @@ pub(crate) fn image_from_stream(stream: &lopdf::Stream) -> Option<XObjectData> {
         }
     };
     let codec_format = match codec {
-        Some(b"DCTDecode") => Some((crate::image::ImageFormat::Jpeg, base_params(ColorSpace::DeviceRGB, 8))),
-        Some(b"JPXDecode") => Some((crate::image::ImageFormat::Jpeg2000, base_params(ColorSpace::DeviceRGB, 8))),
-        Some(b"JBIG2Decode") => Some((crate::image::ImageFormat::Jbig2, base_params(ColorSpace::DeviceGray, 1))),
+        Some(b"DCTDecode") => Some((
+            crate::image::ImageFormat::Jpeg,
+            base_params(ColorSpace::DeviceRGB, 8),
+        )),
+        Some(b"JPXDecode") => Some((
+            crate::image::ImageFormat::Jpeg2000,
+            base_params(ColorSpace::DeviceRGB, 8),
+        )),
+        Some(b"JBIG2Decode") => Some((
+            crate::image::ImageFormat::Jbig2,
+            base_params(ColorSpace::DeviceGray, 1),
+        )),
         Some(b"CCITTFaxDecode") => {
             let mut params = base_params(ColorSpace::DeviceGray, 1);
             // K < 0 is pure Group 4; K = 0 is Group 3 1-D. Mixed 1-D/2-D
@@ -1120,7 +1115,11 @@ pub(crate) fn image_from_stream(stream: &lopdf::Stream) -> Option<XObjectData> {
     };
     if let Some((format, params)) = codec_format {
         let data = pre_codec(&stream.content)?;
-        return Some(XObjectData::Image { format, params, data });
+        return Some(XObjectData::Image {
+            format,
+            params,
+            data,
+        });
     }
     let cs_name = dict
         .get(b"ColorSpace")

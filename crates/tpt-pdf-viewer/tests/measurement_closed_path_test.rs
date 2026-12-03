@@ -77,7 +77,10 @@ const TWO_SQUARES: &str = "100 100 50 50 re 300 300 80 80 re f";
 fn build_pdf(content: &str) -> Vec<u8> {
     let mut doc = Document::with_version("1.4");
     let pages_id = doc.new_object_id();
-    let content_id = doc.add_object(LoStream::new(Dictionary::new(), content.as_bytes().to_vec()));
+    let content_id = doc.add_object(LoStream::new(
+        Dictionary::new(),
+        content.as_bytes().to_vec(),
+    ));
     let mut page = Dictionary::new();
     page.set("Type", Object::Name(b"Page".to_vec()));
     page.set("Parent", Object::Reference(pages_id));
@@ -166,7 +169,12 @@ fn click_on_curved_circle_is_flattened_and_marked_approximate() {
     let perimeter = circle_perimeter(50.0);
     let area_err = reading.area_points_sq / area - 1.0;
     let perimeter_err = reading.perimeter_points / perimeter - 1.0;
-    assert!(area_err.abs() < 1e-3, "area {} vs {}", reading.area_points_sq, area);
+    assert!(
+        area_err.abs() < 1e-3,
+        "area {} vs {}",
+        reading.area_points_sq,
+        area
+    );
     assert!(
         perimeter_err.abs() < 1e-3,
         "perimeter {} vs {}",
@@ -190,7 +198,10 @@ fn overlapping_squares_are_unsupported_and_commit_nothing() {
         );
     }
     assert!(c.set().measurements().is_empty(), "nothing is committed");
-    assert!(matches!(c.draft(), MeasurementDraft::None), "no draft is started");
+    assert!(
+        matches!(c.draft(), MeasurementDraft::None),
+        "no draft is started"
+    );
 }
 
 #[test]
@@ -308,7 +319,14 @@ fn square_with_square_hole_subtracts_the_hole() {
         Measurement::Area { holes, .. } => assert_eq!(holes.len(), 1),
         other => panic!("expected Area, got {other:?}"),
     }
-    assert!((c.set().measurements()[reading.index].area_points_sq().unwrap() - 30_000.0).abs() < 1e-6);
+    assert!(
+        (c.set().measurements()[reading.index]
+            .area_points_sq()
+            .unwrap()
+            - 30_000.0)
+            .abs()
+            < 1e-6
+    );
 }
 
 #[test]

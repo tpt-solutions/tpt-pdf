@@ -152,7 +152,8 @@ impl SubsetPlan {
                 } else {
                     0
                 };
-                let lsb_off = hmtx_off + (number_of_h_metrics * 4) as u32
+                let lsb_off = hmtx_off
+                    + (number_of_h_metrics * 4) as u32
                     + ((i - number_of_h_metrics) * 2) as u32;
                 let lsb = read_i16(font_data, lsb_off);
                 (adv, lsb)
@@ -270,7 +271,7 @@ fn scan_cmap(data: &[u8], off: u32) -> BTreeMap<u32, u32> {
             (0, 4) => 24,  // Unicode 2.0 full
             (3, 1) => 10,  // Windows Unicode BMP
             (0, 3) => 9,
-            (1, 0) => 5,   // Mac Roman
+            (1, 0) => 5, // Mac Roman
             _ => 1,
         };
         let map = match format {
@@ -374,7 +375,11 @@ impl TtfHeader {
             tag.copy_from_slice(&data[rec as usize..rec as usize + 4]);
             let offset = read_u32(data, rec + 8);
             let length = read_u32(data, rec + 12);
-            tables.push(TtfHeaderEntry { tag, offset, length });
+            tables.push(TtfHeaderEntry {
+                tag,
+                offset,
+                length,
+            });
         }
         Ok(TtfHeader { tables })
     }
@@ -391,9 +396,7 @@ struct TtfBuilder {
 
 impl TtfBuilder {
     fn new() -> Self {
-        TtfBuilder {
-            tables: Vec::new(),
-        }
+        TtfBuilder { tables: Vec::new() }
     }
 
     fn push_table(&mut self, tag: &[u8; 4], data: Vec<u8>) {
@@ -491,8 +494,12 @@ impl TtfBuilder {
         out.extend_from_slice(&0x00010000u32.to_be_bytes()); // sfVersion
         out.extend_from_slice(&(num_tables as u16).to_be_bytes());
         out.extend_from_slice(&((header_size / 3) as u16).to_be_bytes()); // searchRange
-        out.extend_from_slice(&((num_tables.next_power_of_two().trailing_zeros() as u16).to_be_bytes()));
-        out.extend_from_slice(&((num_tables as u16) * 16 - (header_size as u16 - 12)).to_be_bytes());
+        out.extend_from_slice(
+            &((num_tables.next_power_of_two().trailing_zeros() as u16).to_be_bytes()),
+        );
+        out.extend_from_slice(
+            &((num_tables as u16) * 16 - (header_size as u16 - 12)).to_be_bytes(),
+        );
 
         let mut table_offsets = Vec::with_capacity(num_tables);
         let mut pos = header_size as u32;
@@ -504,7 +511,9 @@ impl TtfBuilder {
         // Write table directory.
         for (i, (tag, data)) in self.tables.iter().enumerate() {
             out.extend_from_slice(tag);
-            out.extend_from_slice(&checksum(&data[..data.len() - padding_for(data.len())]).to_be_bytes());
+            out.extend_from_slice(
+                &checksum(&data[..data.len() - padding_for(data.len())]).to_be_bytes(),
+            );
             out.extend_from_slice(&table_offsets[i].to_be_bytes());
             out.extend_from_slice(&(data.len() as u32).to_be_bytes());
         }
@@ -532,11 +541,8 @@ impl TtfBuilder {
 
         // Round-trip sanity check: parse our output and make sure every kept
         // glyph is still reachable through its codepoint.
-        ttf_parser::Face::parse(&out, 0).map_err(|e| {
-            crate::PdfError::Parse(format!(
-                "subset TTF failed to re-parse: {e}"
-            ))
-        })?;
+        ttf_parser::Face::parse(&out, 0)
+            .map_err(|e| crate::PdfError::Parse(format!("subset TTF failed to re-parse: {e}")))?;
 
         Ok(out)
     }
@@ -581,7 +587,8 @@ fn build_glyf(plan: &SubsetPlan, font_data: &[u8]) -> crate::PdfResult<Vec<u8>> 
             out.extend_from_slice(&[0u8; 10]);
             continue;
         }
-        let src = &font_data[g.source_offset as usize..(g.source_offset + g.source_length) as usize];
+        let src =
+            &font_data[g.source_offset as usize..(g.source_offset + g.source_length) as usize];
         out.extend_from_slice(src);
     }
     Ok(out)
@@ -673,7 +680,7 @@ fn build_cmap(plan: &SubsetPlan) -> Vec<u8> {
         fmt4.extend_from_slice(&(*e as u16).to_be_bytes());
     }
     fmt4.extend_from_slice(&0u16.to_be_bytes()); // reservedPad
-    // startCode[]
+                                                 // startCode[]
     for (s, _, _) in &segs {
         fmt4.extend_from_slice(&(*s as u16).to_be_bytes());
     }
@@ -697,7 +704,7 @@ fn build_cmap(plan: &SubsetPlan) -> Vec<u8> {
     let mut cmap = Vec::new();
     cmap.extend_from_slice(&0u16.to_be_bytes()); // version
     cmap.extend_from_slice(&1u16.to_be_bytes()); // numSubtables
-    // Encoding record: platform 3 (Windows), encoding 1 (Unicode BMP).
+                                                 // Encoding record: platform 3 (Windows), encoding 1 (Unicode BMP).
     cmap.extend_from_slice(&3u16.to_be_bytes());
     cmap.extend_from_slice(&1u16.to_be_bytes());
     cmap.extend_from_slice(&(12u32).to_be_bytes()); // offset to subtable (right after header)

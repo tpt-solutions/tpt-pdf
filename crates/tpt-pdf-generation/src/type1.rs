@@ -33,15 +33,101 @@ const CRYPT_C2: u16 = 22719;
 /// Typed from the standard Adobe StandardEncoding table (Type 1 Font Format,
 /// Appendix D); the ASCII range is the same in every common built-in encoding.
 pub(crate) const STANDARD_ASCII_NAMES: [&str; 95] = [
-    "space", "exclam", "quotedbl", "numbersign", "dollar", "percent", "ampersand",
-    "quoteright", "parenleft", "parenright", "asterisk", "plus", "comma", "hyphen",
-    "period", "slash", "zero", "one", "two", "three", "four", "five", "six", "seven",
-    "eight", "nine", "colon", "semicolon", "less", "equal", "greater", "question",
-    "at", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O",
-    "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "bracketleft", "backslash",
-    "bracketright", "asciicircum", "underscore", "quoteleft", "a", "b", "c", "d", "e",
-    "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v",
-    "w", "x", "y", "z", "braceleft", "bar", "braceright", "asciitilde",
+    "space",
+    "exclam",
+    "quotedbl",
+    "numbersign",
+    "dollar",
+    "percent",
+    "ampersand",
+    "quoteright",
+    "parenleft",
+    "parenright",
+    "asterisk",
+    "plus",
+    "comma",
+    "hyphen",
+    "period",
+    "slash",
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "colon",
+    "semicolon",
+    "less",
+    "equal",
+    "greater",
+    "question",
+    "at",
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z",
+    "bracketleft",
+    "backslash",
+    "bracketright",
+    "asciicircum",
+    "underscore",
+    "quoteleft",
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "f",
+    "g",
+    "h",
+    "i",
+    "j",
+    "k",
+    "l",
+    "m",
+    "n",
+    "o",
+    "p",
+    "q",
+    "r",
+    "s",
+    "t",
+    "u",
+    "v",
+    "w",
+    "x",
+    "y",
+    "z",
+    "braceleft",
+    "bar",
+    "braceright",
+    "asciitilde",
 ];
 
 /// Cleartext, eexec section, trailer, and whether the input was PFB.
@@ -75,6 +161,9 @@ pub(crate) struct Type1Program {
     /// the glyph is missing or uses a feature this reader does not run
     /// (`seac`, or subroutine nesting past the limit).
     pub cap_height: Option<i64>,
+    /// Vertical stem width from the `I` (or `l`) hints, in 1000-unit glyph
+    /// space, or `None` when the font has no usable vertical hints.
+    pub stem_v: Option<i64>,
 }
 
 /// Parse a Type 1 font program (PFB or PFA).
@@ -94,11 +183,8 @@ pub(crate) fn parse(data: &[u8]) -> PdfResult<Type1Program> {
         .and_then(|w| w.strip_prefix('/').map(str::to_string))
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "EmbeddedFont".to_string());
-    let font_bbox = bracketed_numbers(&clear, b"/FontBBox").and_then(|v| {
-        (v.len() >= 4).then(|| {
-            [v[0], v[1], v[2], v[3]].map(|x| x.round() as i64)
-        })
-    });
+    let font_bbox = bracketed_numbers(&clear, b"/FontBBox")
+        .and_then(|v| (v.len() >= 4).then(|| [v[0], v[1], v[2], v[3]].map(|x| x.round() as i64)));
     let italic_angle = word_after(&clear, b"/ItalicAngle").and_then(|w| w.parse::<f64>().ok());
     let fixed_pitch = word_after(&clear, b"/isFixedPitch") == Some("true");
     // FontMatrix maps glyph units to text space; the usual value is 0.001.
@@ -109,6 +195,9 @@ pub(crate) fn parse(data: &[u8]) -> PdfResult<Type1Program> {
     let encoding = parse_encoding(&clear);
     let glyph_widths = charstring_widths(&private, matrix_a * 1000.0)?;
     let cap_height = glyph_top(&private, "H").map(|top| (top * matrix_a * 1000.0).round() as i64);
+    let stem_v = glyph_vstem(&private, "I")
+        .or_else(|| glyph_vstem(&private, "l"))
+        .map(|w| (w * matrix_a * 1000.0).round() as i64);
 
     Ok(Type1Program {
         font_name,
@@ -121,6 +210,7 @@ pub(crate) fn parse(data: &[u8]) -> PdfResult<Type1Program> {
         encoding,
         glyph_widths,
         cap_height,
+        stem_v,
     })
 }
 
@@ -196,11 +286,7 @@ fn split_pfb(data: &[u8]) -> PdfResult<Type1Parts> {
                 }
                 i = end;
             }
-            other => {
-                return Err(PdfError::Parse(format!(
-                    "unknown PFB segment type {other}"
-                )))
-            }
+            other => return Err(PdfError::Parse(format!("unknown PFB segment type {other}"))),
         }
     }
     if binary.is_empty() {
@@ -302,7 +388,10 @@ fn charstring_entry(data: &[u8], pos: usize) -> Option<CharstringEntry> {
     if i == num_start || i - num_start > 9 {
         return None;
     }
-    let body_len: usize = std::str::from_utf8(&data[num_start..i]).ok()?.parse().ok()?;
+    let body_len: usize = std::str::from_utf8(&data[num_start..i])
+        .ok()?
+        .parse()
+        .ok()?;
     if i >= data.len() || !is_ws(data[i]) {
         return None;
     }
@@ -372,6 +461,19 @@ fn hsbw_width(cs: &[u8]) -> Option<f64> {
 /// Top edge (largest y, in glyph units) of the named glyph's outline, or
 /// `None` if the glyph is absent or cannot be run.
 fn glyph_top(private: &[u8], name: &str) -> Option<f64> {
+    let st = run_glyph(private, name)?;
+    st.top.is_finite().then_some(st.top)
+}
+
+/// First vertical stem width of the named glyph, in glyph units.
+fn glyph_vstem(private: &[u8], name: &str) -> Option<f64> {
+    let st = run_glyph(private, name)?;
+    st.vstem_widths.first().copied().filter(|w| *w > 0.0)
+}
+
+/// Run the named glyph and return the interpreter state, or `None` if the
+/// glyph is absent or cannot be run.
+fn run_glyph(private: &[u8], name: &str) -> Option<PathState> {
     let start = find(private, b"/CharStrings")?;
     let len_iv = word_after(private, b"/lenIV")
         .and_then(|w| w.parse::<i64>().ok())
@@ -394,7 +496,7 @@ fn glyph_top(private: &[u8], name: &str) -> Option<f64> {
                     };
                     let mut st = PathState::new();
                     run_charstring(&cs, &subrs, &mut st, 0).ok()?;
-                    return st.top.is_finite().then_some(st.top);
+                    return Some(st);
                 }
                 pos = next;
             }
@@ -488,6 +590,7 @@ struct PathState {
     stack: Vec<f64>,
     ps_stack: Vec<f64>,
     ended: bool,
+    vstem_widths: Vec<f64>,
 }
 
 impl PathState {
@@ -499,6 +602,7 @@ impl PathState {
             stack: Vec::new(),
             ps_stack: Vec::new(),
             ended: false,
+            vstem_widths: Vec::new(),
         }
     }
 
@@ -522,7 +626,12 @@ impl PathState {
 /// Run one Type 1 charstring (or subroutine body) against `st`. Returns `Err`
 /// for features this reader does not implement, so the caller gives up on the
 /// glyph instead of guessing. Hint operators are ignored.
-fn run_charstring(cs: &[u8], subrs: &[Vec<u8>], st: &mut PathState, depth: usize) -> Result<(), ()> {
+fn run_charstring(
+    cs: &[u8],
+    subrs: &[Vec<u8>],
+    st: &mut PathState,
+    depth: usize,
+) -> Result<(), ()> {
     if depth > 10 {
         return Err(());
     }
@@ -536,12 +645,14 @@ fn run_charstring(cs: &[u8], subrs: &[Vec<u8>], st: &mut PathState, depth: usize
             }
             247..=250 => {
                 let w = i32::from(*cs.get(i + 1).ok_or(())?);
-                st.stack.push(f64::from((i32::from(v) - 247) * 256 + w + 108));
+                st.stack
+                    .push(f64::from((i32::from(v) - 247) * 256 + w + 108));
                 i += 2;
             }
             251..=254 => {
                 let w = i32::from(*cs.get(i + 1).ok_or(())?);
-                st.stack.push(f64::from(-(i32::from(v) - 251) * 256 - w - 108));
+                st.stack
+                    .push(f64::from(-(i32::from(v) - 251) * 256 - w - 108));
                 i += 2;
             }
             255 => {
@@ -553,7 +664,15 @@ fn run_charstring(cs: &[u8], subrs: &[Vec<u8>], st: &mut PathState, depth: usize
             _ => {
                 i += 1;
                 match v {
-                    1 | 3 => st.stack.clear(), // hstem, vstem
+                    1 => st.stack.clear(), // hstem
+                    3 => {
+                        // vstem: (x dx) pairs; keep the widths in order
+                        let a = st.stack.clone();
+                        for k in 0..a.len() / 2 {
+                            st.vstem_widths.push(a[2 * k + 1]);
+                        }
+                        st.stack.clear();
+                    }
                     4 => {
                         // vmoveto
                         st.y += st.pop();
@@ -742,7 +861,10 @@ fn is_ws(b: u8) -> bool {
 }
 
 fn is_delim(b: u8) -> bool {
-    matches!(b, b'/' | b'[' | b']' | b'{' | b'}' | b'(' | b')' | b'<' | b'>')
+    matches!(
+        b,
+        b'/' | b'[' | b']' | b'{' | b'}' | b'(' | b')' | b'<' | b'>'
+    )
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -768,7 +890,9 @@ fn word_after<'a>(hay: &'a [u8], key: &[u8]) -> Option<&'a str> {
     while i < hay.len() && !is_ws(hay[i]) && !matches!(hay[i], b'[' | b'{' | b'/') {
         i += 1;
     }
-    std::str::from_utf8(&hay[start..i]).ok().filter(|s| !s.is_empty())
+    std::str::from_utf8(&hay[start..i])
+        .ok()
+        .filter(|s| !s.is_empty())
 }
 
 /// Numbers inside the first `[...]` or `{...}` after `key`.
@@ -855,7 +979,20 @@ mod tests {
     #[test]
     fn cap_height_comes_from_the_top_of_the_outline() {
         // hsbw(0, 500); rmoveto(0, 620); rlineto(100, 0); endchar
-        let cs = [num(0), 248, 136, 13, num(0), 249, 0, 21, num(100), num(0), 5, 14];
+        let cs = [
+            num(0),
+            248,
+            136,
+            13,
+            num(0),
+            249,
+            0,
+            21,
+            num(100),
+            num(0),
+            5,
+            14,
+        ];
         let mut st = PathState::new();
         run_charstring(&cs, &[], &mut st, 0).unwrap();
         assert_eq!(st.top, 620.0 + 0.0);
@@ -866,8 +1003,20 @@ mod tests {
         // hsbw(0,500); rrcurveto(0,50, 0,50, 100,-20): the control point at
         // y = 100 is above the end point at y = 80, so the top is 100.
         let cs = [
-            num(0), 248, 136, 13, num(0), num(0), 21,
-            num(0), num(50), num(0), num(50), num(100), num(-20), 8,
+            num(0),
+            248,
+            136,
+            13,
+            num(0),
+            num(0),
+            21,
+            num(0),
+            num(50),
+            num(0),
+            num(50),
+            num(100),
+            num(-20),
+            8,
             14,
         ];
         let mut st = PathState::new();
@@ -893,5 +1042,27 @@ mod tests {
         let cs = [num(0), 248, 136, 13, 12, 6];
         let mut st = PathState::new();
         assert!(run_charstring(&cs, &[], &mut st, 0).is_err());
+    }
+
+    #[test]
+    fn vstem_widths_are_recorded_from_hint_pairs() {
+        // hsbw(0,500); vstem(0,20); vstem(364,80); endchar (364 = 248,0)
+        let cs = [
+            num(0),
+            248,
+            136,
+            13,
+            num(0),
+            num(20),
+            3,
+            248,
+            0,
+            num(80),
+            3,
+            14,
+        ];
+        let mut st = PathState::new();
+        run_charstring(&cs, &[], &mut st, 0).unwrap();
+        assert_eq!(st.vstem_widths, vec![20.0, 80.0]);
     }
 }

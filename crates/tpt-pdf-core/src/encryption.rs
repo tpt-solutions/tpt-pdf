@@ -236,11 +236,7 @@ fn read_security_params(
                 ))),
             }
         };
-        (
-            method_of(&str_name)?,
-            method_of(&stm_name)?,
-            cf_length,
-        )
+        (method_of(&str_name)?, method_of(&stm_name)?, cf_length)
     } else {
         (CryptMethod::Rc4, CryptMethod::Rc4, None)
     };
@@ -297,10 +293,7 @@ fn filter_name(dict: &lopdf::Dictionary, key: &[u8]) -> String {
 
 /// Derive the file key for R2-R4, trying the user password first and then
 /// the owner password (Algorithm 7).
-fn legacy_file_key_for_password(
-    password: &[u8],
-    p: &SecurityParams,
-) -> crate::PdfResult<Vec<u8>> {
+fn legacy_file_key_for_password(password: &[u8], p: &SecurityParams) -> crate::PdfResult<Vec<u8>> {
     let user_pad = pad_password(password);
     let key = legacy_file_key(&user_pad, p);
     if legacy_user_check(&key, p) {
@@ -363,13 +356,12 @@ fn legacy_user_check(key: &[u8], p: &SecurityParams) -> bool {
 }
 
 /// Derive the R5/R6 file key from the user password (UE) or owner password (OE).
-fn aesv3_file_key_for_password(
-    password: &[u8],
-    p: &SecurityParams,
-) -> crate::PdfResult<Vec<u8>> {
+fn aesv3_file_key_for_password(password: &[u8], p: &SecurityParams) -> crate::PdfResult<Vec<u8>> {
     let password = &password[..password.len().min(127)];
     if p.user.len() < 48 {
-        return Err(crate::PdfError::Parse("/U must be at least 48 bytes".into()));
+        return Err(crate::PdfError::Parse(
+            "/U must be at least 48 bytes".into(),
+        ));
     }
     let hash = |pw: &[u8], salt: &[u8], udata: &[u8]| -> Vec<u8> {
         if p.revision == 5 {
@@ -606,7 +598,9 @@ fn cbc_decrypt(key: &[u8], iv: &[u8], body: &[u8]) -> crate::PdfResult<Vec<u8>> 
 /// AES-256 CBC decryption with a zero IV and no padding (used for UE / OE).
 fn aes256_nopad_decrypt(key: &[u8], data: &[u8]) -> crate::PdfResult<Vec<u8>> {
     if !data.len().is_multiple_of(16) {
-        return Err(crate::PdfError::Parse("UE/OE length is not a block multiple".into()));
+        return Err(crate::PdfError::Parse(
+            "UE/OE length is not a block multiple".into(),
+        ));
     }
     cbc_decrypt(key, &[0u8; 16], data)
 }
@@ -671,7 +665,8 @@ fn write_encrypt_metadata(
         .as_mut()
         .ok_or_else(|| crate::PdfError::Parse("No inner document".into()))?;
 
-    let u_value = compute_user_password_value(file_key, encryption.revision, &encryption.document_id);
+    let u_value =
+        compute_user_password_value(file_key, encryption.revision, &encryption.document_id);
     let mut encrypt_dict = lopdf::Dictionary::new();
     encrypt_dict.set("Filter", lopdf::Object::Name(b"Standard".to_vec()));
     encrypt_dict.set("V", lopdf::Object::Integer(1));

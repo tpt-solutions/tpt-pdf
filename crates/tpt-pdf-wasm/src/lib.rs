@@ -85,7 +85,11 @@ pub fn to_markdown(bytes: &[u8]) -> Result<String, JsError> {
 }
 
 /// Render one page (1-based) at `dpi` and return it as PNG bytes.
-pub fn render_page_png_impl(bytes: &[u8], page_1_indexed: u32, dpi: f64) -> Result<Vec<u8>, String> {
+pub fn render_page_png_impl(
+    bytes: &[u8],
+    page_1_indexed: u32,
+    dpi: f64,
+) -> Result<Vec<u8>, String> {
     if !(dpi.is_finite() && dpi > 0.0) {
         return Err(format!("dpi must be a positive number, got {dpi}"));
     }
