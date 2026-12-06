@@ -21,7 +21,7 @@ jobs:
     name: fmt, clippy, deny (ubuntu)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -43,7 +43,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
@@ -59,7 +59,7 @@ jobs:
     name: MSRV (1.92)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.92
       - uses: Swatinem/rust-cache@v2
       - name: Check CLI and WASM crates on MSRV
@@ -77,7 +77,7 @@ jobs:
     name: publish dry-run (tpt-pdf-core)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Package file list for every publishable crate
@@ -92,14 +92,14 @@ jobs:
     name: bindings (C, C++, Python, Node, Go, Java)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build C ABI library
         run: cargo build -p tpt-pdf-capi --release
       - name: C and C++ smoke tests
         run: cargo test -p tpt-pdf-capi
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Python tests
@@ -113,7 +113,7 @@ jobs:
           else
             echo "no Python test directory; skipping"
           fi
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "20"
       - name: Node tests
@@ -132,7 +132,7 @@ jobs:
         env:
           TPT_PDF_CAPI_PATH: ${{ github.workspace }}/target/release/libtpt_pdf_capi.so
         run: go test ./...
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "22"

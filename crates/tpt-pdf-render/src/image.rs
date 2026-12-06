@@ -92,8 +92,8 @@ impl ImageDecoder {
     fn decode_jbig2(data: &[u8], params: &ImageParams) -> crate::PdfResult<Image> {
         #[cfg(feature = "phase6")]
         {
-            use hayro_jbig2::Image as JbigImage;
-            let image = JbigImage::new_embedded(data, None)
+            use hayro_jbig2::{DecodeSettings as JbigSettings, Page as JbigImage};
+            let image = JbigImage::new_embedded(data, None, &JbigSettings::default())
                 .map_err(|e| crate::PdfError::Parse(format!("JBIG2 parse failed: {e}")))?;
             let width = image.width();
             let height = image.height();
