@@ -1,6 +1,6 @@
 use super::glyphnames::Glyph;
 
-pub type CodedCharacterSet = [Option<u16>; 256];
+pub type CodedCharacterSet = [Option<Glyph>; 256];
 pub const MAC_ROMAN_ENCODING: CodedCharacterSet = [
     None,
     None,
@@ -1570,11 +1570,11 @@ pub const PDF_DOC_ENCODING: CodedCharacterSet = [
     None,
     None,
     None,
+    Some(Glyph::controlHT),
+    Some(Glyph::controlLF),
     None,
     None,
-    None,
-    None,
-    None,
+    Some(Glyph::controlCR),
     None,
     None,
     None,

@@ -1,527 +1,438 @@
-use lopdf::{Document, Object};
+use lopdf::{Document, Object, Stream, dictionary};
+
+#[cfg(not(feature = "async"))]
+use lopdf::LoadOptions;
+
+/// A document with one page per entry of `texts`, each page showing its text,
+/// and the trailer `/ID` that encryption requires.
+fn document_with_pages(texts: &[&str]) -> Document {
+    let mut doc = Document::with_version("1.5");
+    doc.trailer.set(
+        "ID",
+        Object::Array(vec![
+            Object::string_literal(b"0123456789abcdef"),
+            Object::string_literal(b"fedcba9876543210"),
+        ]),
+    );
+
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+
+    let kids: Vec<Object> = texts
+        .iter()
+        .map(|text| {
+            let content = format!("BT\n/F1 12 Tf\n100 700 Td\n({text}) Tj\nET\n");
+            let contents_id = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+            Object::Reference(doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+                "Contents" => contents_id,
+            }))
+        })
+        .collect();
+
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => texts.len() as i64,
+        }),
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    doc
+}
+
+/// Encrypts `doc` in place, ready to be saved.
+fn encrypt(doc: &mut Document, owner_password: &str, user_password: &str) {
+    let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 {
+        document: doc,
+        owner_password,
+        user_password,
+        key_length: 128,
+        permissions: lopdf::Permissions::all(),
+    })
+    .unwrap();
+    doc.encrypt(&state).unwrap();
+}
+
+/// The content stream of every page, in page order.
+#[cfg(not(feature = "async"))]
+fn content_streams(doc: &Document) -> Vec<lopdf::ObjectId> {
+    doc.get_pages()
+        .values()
+        .map(|page| doc.get_page_contents(*page)[0])
+        .collect()
+}
+
+/// The text of every page, concatenated.
+fn extract_text(doc: &Document) -> String {
+    let page_numbers: Vec<u32> = doc.get_pages().keys().copied().collect();
+    doc.extract_text(&page_numbers).unwrap()
+}
 
 #[cfg(not(feature = "async"))]
 #[test]
 fn test_load_encrypted_pdf_from_assets() {
-    // Test loading the existing encrypted.pdf file
     let doc = Document::load("assets/encrypted.pdf").unwrap();
-    
-    // Verify the document was loaded
-    assert!(doc.is_encrypted());
-    
-    // Check that we can access the decrypted content
+
+    assert!(
+        !doc.is_encrypted(),
+        "Document should not appear encrypted after decryption"
+    );
+    assert!(doc.encryption_state.is_some());
+
     let pages = doc.get_pages();
     assert_eq!(pages.len(), 1, "Should have exactly one page");
-    
-    // Try to extract text from the document
-    let page_numbers: Vec<u32> = pages.keys().cloned().collect();
-    // The document should be readable even if encrypted with empty password
-    let text = doc.extract_text(&page_numbers).unwrap();
-    
-    // Verify we can extract meaningful text
+
+    let text = extract_text(&doc);
     assert!(text.contains("USCIS"), "Should contain USCIS text from the form");
     assert!(text.contains("Form G-1145"), "Should contain form number");
-    
-    // Verify we can access objects
-    for i in 1..=10 {
-        // Should be able to access at least the first 10 objects
-        assert!(doc.get_object((i, 0)).is_ok(), "Should be able to access object ({}, 0)", i);
-    }
-    
-    // Verify trailer has required entries for encrypted PDF
+
     assert!(doc.trailer.get(b"Root").is_ok(), "Trailer should have Root entry");
-    assert!(doc.trailer.get(b"Encrypt").is_ok(), "Trailer should have Encrypt entry");
+    assert!(
+        doc.trailer.get(b"Encrypt").is_err(),
+        "Encrypt entry should be removed after decryption"
+    );
     assert!(doc.trailer.get(b"Info").is_ok(), "Trailer should have Info entry");
-    
-    // Verify encryption state is properly set
-    assert!(doc.encryption_state.is_some(), "Encryption state should be set");
 }
 
 #[cfg(not(feature = "async"))]
 #[test]
 fn test_decrypt_pdf_with_empty_password() {
-    // Create a simple PDF document
-    let mut doc = Document::with_version("1.5");
-    
-    // Add an ID to the trailer (required for encryption)
-    let id1 = vec![1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
-    let id2 = vec![16u8, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
-    doc.trailer.set(
-        "ID",
-        Object::Array(vec![
-            Object::String(id1, lopdf::StringFormat::Literal),
-            Object::String(id2, lopdf::StringFormat::Literal),
-        ]),
-    );
-    
-    // Create a simple page structure
-    let pages_id = doc.new_object_id();
-    let page_id = doc.new_object_id();
-    let content_id = doc.new_object_id();
-    let font_id = doc.new_object_id();
-    let resources_id = doc.new_object_id();
-    
-    // Create catalog
-    let catalog_dict = lopdf::dictionary! {
-        "Type" => "Catalog",
-        "Pages" => Object::Reference(pages_id)
-    };
-    let catalog_id = doc.add_object(catalog_dict);
-    doc.trailer.set("Root", Object::Reference(catalog_id));
-    
-    // Create pages
-    let pages_dict = lopdf::dictionary! {
-        "Type" => "Pages",
-        "Kids" => vec![Object::Reference(page_id)],
-        "Count" => 1
-    };
-    doc.objects.insert(pages_id, Object::Dictionary(pages_dict));
-    
-    // Create resources
-    let resources_dict = lopdf::dictionary! {
-        "Font" => lopdf::dictionary! {
-            "F1" => Object::Reference(font_id)
-        }
-    };
-    doc.objects.insert(resources_id, Object::Dictionary(resources_dict));
-    
-    // Create page
-    let page_dict = lopdf::dictionary! {
-        "Type" => "Page",
-        "Parent" => Object::Reference(pages_id),
-        "MediaBox" => vec![Object::Integer(0), Object::Integer(0), Object::Integer(612), Object::Integer(792)],
-        "Resources" => Object::Reference(resources_id),
-        "Contents" => Object::Reference(content_id)
-    };
-    doc.objects.insert(page_id, Object::Dictionary(page_dict));
-    
-    // Create font
-    let font_dict = lopdf::dictionary! {
-        "Type" => "Font",
-        "Subtype" => "Type1",
-        "BaseFont" => "Helvetica"
-    };
-    doc.objects.insert(font_id, Object::Dictionary(font_dict));
-    
-    // Create content stream
-    let content = b"BT\n/F1 12 Tf\n100 700 Td\n(Hello, Encrypted World!) Tj\nET\n";
-    let content_stream = lopdf::Stream::new(lopdf::dictionary! {}, content.to_vec());
-    doc.objects.insert(content_id, Object::Stream(content_stream));
-    
-    // Save to a temporary file
-    let temp_dir = tempfile::tempdir().unwrap();
-    let unencrypted_path = temp_dir.path().join("test_unencrypted.pdf");
-    doc.save(&unencrypted_path).unwrap();
-    
-    // Encrypt the document with empty password
-    let permissions = lopdf::Permissions::all();
-    let encryption_version = lopdf::EncryptionVersion::V2 {
-        document: &doc,
-        owner_password: "",
-        user_password: "",
-        key_length: 128,
-        permissions,
-    };
-    
-    let encryption_state = lopdf::EncryptionState::try_from(encryption_version).unwrap();
-    doc.encrypt(&encryption_state).unwrap();
-    
-    // Save encrypted document
-    let encrypted_path = temp_dir.path().join("test_encrypted.pdf");
-    doc.save(&encrypted_path).unwrap();
-    
-    // Now test loading the encrypted document
-    let loaded_doc = Document::load(&encrypted_path).unwrap();
-    
-    // Verify the document was loaded and decrypted
-    assert!(loaded_doc.is_encrypted());
-    
-    // Check that we can access the decrypted content
-    let pages = loaded_doc.get_pages();
-    assert_eq!(pages.len(), 1);
-    
-    // Extract text to verify decryption worked
-    let page_numbers: Vec<u32> = pages.keys().cloned().collect();
-    let text = loaded_doc.extract_text(&page_numbers).unwrap();
-    assert!(text.contains("Hello, Encrypted World!"));
-}
+    let mut doc = document_with_pages(&["Hello, Encrypted World!"]);
+    encrypt(&mut doc, "", "");
 
-#[cfg(not(feature = "async"))]
-#[test]
-#[ignore] // Object streams with encryption need more work
-fn test_decrypt_pdf_with_object_streams() {
-    // Create a document with object streams
-    let mut doc = Document::with_version("1.5");
-    
-    // Add an ID to the trailer
-    let id1 = vec![10u8, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160];
-    let id2 = vec![160u8, 150, 140, 130, 120, 110, 100, 90, 80, 70, 60, 50, 40, 30, 20, 10];
-    doc.trailer.set(
-        "ID",
-        Object::Array(vec![
-            Object::String(id1, lopdf::StringFormat::Literal),
-            Object::String(id2, lopdf::StringFormat::Literal),
-        ]),
-    );
-    
-    // Create catalog
-    let catalog_dict = lopdf::dictionary! {
-        "Type" => "Catalog",
-        "Pages" => Object::Reference((2, 0))
-    };
-    let catalog_id = doc.add_object(catalog_dict);
-    doc.trailer.set("Root", Object::Reference(catalog_id));
-    
-    // Create pages tree
-    let pages_dict = lopdf::dictionary! {
-        "Type" => "Pages",
-        "Kids" => vec![Object::Reference((3, 0))],
-        "Count" => 1
-    };
-    doc.objects.insert((2, 0), Object::Dictionary(pages_dict));
-    
-    // Create page
-    let page_dict = lopdf::dictionary! {
-        "Type" => "Page",
-        "Parent" => Object::Reference((2, 0)),
-        "MediaBox" => vec![Object::Integer(0), Object::Integer(0), Object::Integer(612), Object::Integer(792)],
-        "Resources" => lopdf::dictionary! {
-            "Font" => lopdf::dictionary! {
-                "F1" => Object::Reference((4, 0))
-            }
-        },
-        "Contents" => Object::Reference((5, 0))
-    };
-    doc.objects.insert((3, 0), Object::Dictionary(page_dict));
-    
-    // Create font
-    let font_dict = lopdf::dictionary! {
-        "Type" => "Font",
-        "Subtype" => "Type1",
-        "BaseFont" => "Helvetica"
-    };
-    doc.objects.insert((4, 0), Object::Dictionary(font_dict));
-    
-    // Create content stream
-    let content = b"BT\n/F1 12 Tf\n100 700 Td\n(Test with Object Streams!) Tj\nET\n";
-    let content_stream = lopdf::Stream::new(lopdf::dictionary! {}, content.to_vec());
-    doc.objects.insert((5, 0), Object::Stream(content_stream));
-    
-    // Compress document using object streams
-    doc.compress();
-    
-    // Encrypt the document
-    let permissions = lopdf::Permissions::all();
-    let encryption_version = lopdf::EncryptionVersion::V2 {
-        document: &doc,
-        owner_password: "owner",
-        user_password: "",
-        key_length: 128,
-        permissions,
-    };
-    
-    let encryption_state = lopdf::EncryptionState::try_from(encryption_version).unwrap();
-    doc.encrypt(&encryption_state).unwrap();
-    
-    // Save encrypted document
     let temp_dir = tempfile::tempdir().unwrap();
-    let encrypted_path = temp_dir.path().join("test_encrypted_objstream.pdf");
-    doc.save(&encrypted_path).unwrap();
-    
-    // Load and verify
-    let loaded_doc = Document::load(&encrypted_path).unwrap();
-    assert!(loaded_doc.is_encrypted());
-    
-    // Verify we can access the content
-    let pages = loaded_doc.get_pages();
-    assert_eq!(pages.len(), 1);
-    
-    // Extract text to verify decryption worked
-    let page_numbers: Vec<u32> = pages.keys().cloned().collect();
-    let text = loaded_doc.extract_text(&page_numbers).unwrap();
-    assert!(text.contains("Test with Object Streams!"));
-}
-
-#[cfg(not(feature = "async"))]
-#[test]
-#[ignore] // Raw object extraction needs adjustments for new decryption approach
-fn test_encrypted_pdf_raw_object_extraction() {
-    // This test verifies that the raw object extraction works correctly
-    // for encrypted PDFs, which is crucial for the pdftk-style decryption
-    
-    let mut doc = Document::with_version("1.5");
-    
-    // Add ID
-    let id1 = vec![99u8; 16];
-    let id2 = vec![88u8; 16];
-    doc.trailer.set(
-        "ID",
-        Object::Array(vec![
-            Object::String(id1, lopdf::StringFormat::Literal),
-            Object::String(id2, lopdf::StringFormat::Literal),
-        ]),
-    );
-    
-    // Create a minimal document structure
-    let catalog_dict = lopdf::dictionary! {
-        "Type" => "Catalog",
-        "Pages" => Object::Reference((2, 0))
-    };
-    let catalog_id = doc.add_object(catalog_dict);
-    doc.trailer.set("Root", Object::Reference(catalog_id));
-    
-    // Add pages tree
-    let pages_dict = lopdf::dictionary! {
-        "Type" => "Pages",
-        "Kids" => vec![],
-        "Count" => 0
-    };
-    doc.objects.insert((2, 0), Object::Dictionary(pages_dict));
-    
-    // Add some test objects with different types
-    doc.objects.insert((10, 0), Object::Integer(42));
-    doc.objects.insert((11, 0), Object::String(b"test string".to_vec(), lopdf::StringFormat::Literal));
-    doc.objects.insert((12, 0), Object::Array(vec![Object::Integer(1), Object::Integer(2), Object::Integer(3)]));
-    
-    // Encrypt
-    let permissions = lopdf::Permissions::all();
-    let encryption_version = lopdf::EncryptionVersion::V2 {
-        document: &doc,
-        owner_password: "test",
-        user_password: "",
-        key_length: 128,
-        permissions,
-    };
-    
-    let encryption_state = lopdf::EncryptionState::try_from(encryption_version).unwrap();
-    doc.encrypt(&encryption_state).unwrap();
-    
-    // Save and reload
-    let temp_dir = tempfile::tempdir().unwrap();
-    let path = temp_dir.path().join("test_raw_extraction.pdf");
+    let path = temp_dir.path().join("test_encrypted.pdf");
     doc.save(&path).unwrap();
-    
-    let loaded_doc = Document::load(&path).unwrap();
-    assert!(loaded_doc.is_encrypted());
-    
-    // Verify that all objects were properly decrypted
-    assert_eq!(loaded_doc.get_object((10, 0)).unwrap().as_i64().unwrap(), 42);
-    
-    let string_obj = loaded_doc.get_object((11, 0)).unwrap();
-    if let Object::String(bytes, _) = string_obj {
-        assert_eq!(bytes, b"test string");
-    } else {
-        panic!("Expected string object");
-    }
-    
-    let array_obj = loaded_doc.get_object((12, 0)).unwrap();
-    if let Object::Array(arr) = array_obj {
-        assert_eq!(arr.len(), 3);
-        assert_eq!(arr[0].as_i64().unwrap(), 1);
-        assert_eq!(arr[1].as_i64().unwrap(), 2);
-        assert_eq!(arr[2].as_i64().unwrap(), 3);
-    } else {
-        panic!("Expected array object");
-    }
-}
 
-#[cfg(not(feature = "async"))]
-#[test]
-#[ignore] // Structure preservation test needs adjustments
-fn test_encrypted_pdf_preserves_structure() {
-    // Test that the document structure is preserved after encryption/decryption
-    let mut doc = Document::with_version("1.5");
-    
-    // Add ID
-    doc.trailer.set(
-        "ID",
-        Object::Array(vec![
-            Object::String(vec![77u8; 16], lopdf::StringFormat::Literal),
-            Object::String(vec![66u8; 16], lopdf::StringFormat::Literal),
-        ]),
-    );
-    
-    // Create a complex structure
-    let catalog_dict = lopdf::dictionary! {
-        "Type" => "Catalog",
-        "Pages" => Object::Reference((2, 0)),
-        "Metadata" => Object::Reference((3, 0))
-    };
-    let catalog_id = doc.add_object(catalog_dict);
-    doc.trailer.set("Root", Object::Reference(catalog_id));
-    
-    // Pages tree
-    let pages_dict = lopdf::dictionary! {
-        "Type" => "Pages",
-        "Kids" => vec![Object::Reference((4, 0))],
-        "Count" => 1
-    };
-    doc.objects.insert((2, 0), Object::Dictionary(pages_dict));
-    
-    // Metadata stream
-    let metadata = b"<rdf:RDF>test metadata</rdf:RDF>";
-    let metadata_stream = lopdf::Stream::new(
-        lopdf::dictionary! {
-            "Type" => "Metadata",
-            "Subtype" => "XML"
-        },
-        metadata.to_vec()
-    );
-    doc.objects.insert((3, 0), Object::Stream(metadata_stream));
-    
-    // Page
-    let page_dict = lopdf::dictionary! {
-        "Type" => "Page",
-        "Parent" => Object::Reference((2, 0)),
-        "MediaBox" => vec![Object::Integer(0), Object::Integer(0), Object::Integer(612), Object::Integer(792)],
-        "Resources" => lopdf::dictionary! {}
-    };
-    doc.objects.insert((4, 0), Object::Dictionary(page_dict));
-    
-    // Encrypt
-    let encryption_version = lopdf::EncryptionVersion::V2 {
-        document: &doc,
-        owner_password: "complex",
-        user_password: "",
-        key_length: 128,
-        permissions: lopdf::Permissions::all(),
-    };
-    
-    let encryption_state = lopdf::EncryptionState::try_from(encryption_version).unwrap();
-    doc.encrypt(&encryption_state).unwrap();
-    
-    // Save and reload
-    let temp_dir = tempfile::tempdir().unwrap();
-    let path = temp_dir.path().join("test_structure.pdf");
-    doc.save(&path).unwrap();
-    
+    // An empty password opens the document without any hint from the caller.
     let loaded_doc = Document::load(&path).unwrap();
-    assert!(loaded_doc.is_encrypted());
-    
-    // Verify structure is preserved
-    let root = loaded_doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
-    let catalog = loaded_doc.get_object(root).unwrap();
-    
-    if let Object::Dictionary(dict) = catalog {
-        assert_eq!(dict.get(b"Type").unwrap(), &Object::Name(b"Catalog".to_vec()));
-        assert!(dict.has(b"Pages"));
-        assert!(dict.has(b"Metadata"));
-    } else {
-        panic!("Expected catalog to be a dictionary");
-    }
-    
-    // Check metadata stream was decrypted correctly
-    let metadata_obj = loaded_doc.get_object((3, 0)).unwrap();
-    if let Object::Stream(stream) = metadata_obj {
-        assert_eq!(stream.dict.get(b"Type").unwrap(), &Object::Name(b"Metadata".to_vec()));
-        // Note: Content might be compressed, so we just check it exists
-        assert!(!stream.content.is_empty());
-    } else {
-        panic!("Expected metadata to be a stream");
-    }
+
+    assert!(
+        !loaded_doc.is_encrypted(),
+        "Should not appear encrypted after decryption"
+    );
+    assert!(loaded_doc.encryption_state.is_some());
+    assert_eq!(loaded_doc.get_pages().len(), 1);
+    assert!(extract_text(&loaded_doc).contains("Hello, Encrypted World!"));
 }
 
 #[cfg(feature = "async")]
 #[tokio::test]
 async fn test_decrypt_pdf_with_empty_password_async() {
-    // Create a simple PDF document
-    let mut doc = Document::with_version("1.5");
-    
-    // Add an ID to the trailer (required for encryption)
-    let id1 = vec![1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
-    let id2 = vec![16u8, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
-    doc.trailer.set(
-        "ID",
-        Object::Array(vec![
-            Object::String(id1, lopdf::StringFormat::Literal),
-            Object::String(id2, lopdf::StringFormat::Literal),
-        ]),
-    );
-    
-    // Create a simple page structure (similar to sync version)
-    let pages_id = doc.new_object_id();
-    let page_id = doc.new_object_id();
-    let content_id = doc.new_object_id();
-    let font_id = doc.new_object_id();
-    let resources_id = doc.new_object_id();
-    
-    // Create catalog
-    let catalog_dict = lopdf::dictionary! {
-        "Type" => "Catalog",
-        "Pages" => Object::Reference(pages_id)
-    };
-    let catalog_id = doc.add_object(catalog_dict);
-    doc.trailer.set("Root", Object::Reference(catalog_id));
-    
-    // Create pages
-    let pages_dict = lopdf::dictionary! {
-        "Type" => "Pages",
-        "Kids" => vec![Object::Reference(page_id)],
-        "Count" => 1
-    };
-    doc.objects.insert(pages_id, Object::Dictionary(pages_dict));
-    
-    // Create resources
-    let resources_dict = lopdf::dictionary! {
-        "Font" => lopdf::dictionary! {
-            "F1" => Object::Reference(font_id)
-        }
-    };
-    doc.objects.insert(resources_id, Object::Dictionary(resources_dict));
-    
-    // Create page
-    let page_dict = lopdf::dictionary! {
-        "Type" => "Page",
-        "Parent" => Object::Reference(pages_id),
-        "MediaBox" => vec![Object::Integer(0), Object::Integer(0), Object::Integer(612), Object::Integer(792)],
-        "Resources" => Object::Reference(resources_id),
-        "Contents" => Object::Reference(content_id)
-    };
-    doc.objects.insert(page_id, Object::Dictionary(page_dict));
-    
-    // Create font
-    let font_dict = lopdf::dictionary! {
-        "Type" => "Font",
-        "Subtype" => "Type1",
-        "BaseFont" => "Helvetica"
-    };
-    doc.objects.insert(font_id, Object::Dictionary(font_dict));
-    
-    // Create content stream
-    let content = b"BT\n/F1 12 Tf\n100 700 Td\n(Hello, Async Encrypted World!) Tj\nET\n";
-    let content_stream = lopdf::Stream::new(lopdf::dictionary! {}, content.to_vec());
-    doc.objects.insert(content_id, Object::Stream(content_stream));
-    
-    // Save to a temporary file
+    let mut doc = document_with_pages(&["Hello, Async Encrypted World!"]);
+    encrypt(&mut doc, "", "");
+
     let temp_dir = tempfile::tempdir().unwrap();
-    let encrypted_path = temp_dir.path().join("test_encrypted_async.pdf");
-    
-    // Encrypt the document with empty password
-    let permissions = lopdf::Permissions::all();
-    let encryption_version = lopdf::EncryptionVersion::V2 {
-        document: &doc,
-        owner_password: "",
-        user_password: "",
-        key_length: 128,
-        permissions,
-    };
-    
-    let encryption_state = lopdf::EncryptionState::try_from(encryption_version).unwrap();
-    doc.encrypt(&encryption_state).unwrap();
+    let path = temp_dir.path().join("test_encrypted_async.pdf");
+    doc.save(&path).unwrap();
+
+    let loaded_doc = Document::load(&path).await.unwrap();
+
+    assert!(
+        !loaded_doc.is_encrypted(),
+        "Should not appear encrypted after decryption"
+    );
+    assert!(loaded_doc.encryption_state.is_some());
+    assert_eq!(loaded_doc.get_pages().len(), 1);
+    assert!(extract_text(&loaded_doc).contains("Hello, Async Encrypted World!"));
+}
+
+#[cfg(not(feature = "async"))]
+#[test]
+fn test_load_with_password_correct_password() {
+    let mut doc = document_with_pages(&["Password Protected Content!"]);
+    encrypt(&mut doc, "owner_secret", "user_secret");
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let path = temp_dir.path().join("test_password_protected.pdf");
+    doc.save(&path).unwrap();
+
+    // The empty password does not open the document, but it is still readable.
+    let loaded_without_password = Document::load(&path).unwrap();
+    assert!(
+        loaded_without_password.is_encrypted(),
+        "Should still appear encrypted when auth fails"
+    );
+
+    let loaded_with_password = Document::load_with_password(&path, "user_secret").unwrap();
+    assert!(
+        !loaded_with_password.is_encrypted(),
+        "Should not appear encrypted after successful decryption"
+    );
+    assert!(loaded_with_password.encryption_state.is_some());
+    assert_eq!(loaded_with_password.get_pages().len(), 1);
+    assert!(extract_text(&loaded_with_password).contains("Password Protected Content!"));
+}
+
+#[cfg(not(feature = "async"))]
+#[test]
+fn test_load_with_password_owner_password_recovers_correct_content() {
+    // The owner and user passwords are independent and either opens the document, but the file
+    // key (Algorithm 2) is always derived from the *user* password. Deriving it from the literal
+    // owner password yields a wrong key that still parses, since structure is never encrypted.
+    let mut doc = document_with_pages(&["Password Protected Content!"]);
+    encrypt(&mut doc, "owner_secret", "user_secret");
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let path = temp_dir.path().join("test_owner_password.pdf");
+    doc.save(&path).unwrap();
+
+    // Load with the OWNER password, not the user password.
+    let loaded = Document::load_with_password(&path, "owner_secret").unwrap();
+    assert!(
+        !loaded.is_encrypted(),
+        "Should not appear encrypted after successful owner-password decryption"
+    );
+    assert_eq!(loaded.get_pages().len(), 1);
+
+    // Only the decrypted *content* reveals a wrong key.
+    assert!(
+        extract_text(&loaded).contains("Password Protected Content!"),
+        "Owner-password decryption must recover the same content as user-password \
+         decryption, not garbage derived from the literal owner password"
+    );
+}
+
+#[cfg(not(feature = "async"))]
+#[test]
+fn test_load_with_password_rejected_passwords() {
+    let mut doc = document_with_pages(&[]);
+    encrypt(&mut doc, "secret", "secret");
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let path = temp_dir.path().join("test_rejected_passwords.pdf");
+    doc.save(&path).unwrap();
+
+    for password in ["wrong_password", ""] {
+        let result = Document::load_with_password(&path, password);
+        assert!(
+            matches!(result, Err(lopdf::Error::InvalidPassword)),
+            "{password:?} should be rejected, got {result:?}"
+        );
+    }
+}
+
+#[cfg(not(feature = "async"))]
+#[test]
+fn test_load_with_password_non_ascii_password() {
+    // R2-R4 passwords are converted to PDFDocEncoding before use, so their bytes differ from
+    // the UTF-8 the caller passes in as soon as they contain a non-ASCII character.
+    let mut doc = document_with_pages(&["Non-ASCII Password!"]);
+    encrypt(&mut doc, "pröprietär", "geheimnis-ä");
+
+    let mut buffer = Vec::new();
+    doc.save_to(&mut buffer).unwrap();
+
+    for password in ["geheimnis-ä", "pröprietär"] {
+        let loaded = Document::load_mem_with_options(&buffer, LoadOptions::with_password(password)).unwrap();
+        assert!(!loaded.is_encrypted(), "{password:?} should open the document");
+        assert!(extract_text(&loaded).contains("Non-ASCII Password!"));
+    }
+}
+
+#[cfg(not(feature = "async"))]
+#[test]
+fn test_load_with_password_saslprep_password() {
+    use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    // R6 passwords are normalized with SASLprep, which maps the "ﬁ" ligature to "fi".
+    let mut doc = document_with_pages(&["SASLprep Password!"]);
+    let crypt_filter: Arc<dyn CryptFilter> = Arc::new(Aes256CryptFilter);
+    let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V5 {
+        encrypt_metadata: true,
+        crypt_filters: BTreeMap::from([(b"StdCF".to_vec(), crypt_filter)]),
+        file_encryption_key: &[7u8; 32],
+        stream_filter: b"StdCF".to_vec(),
+        string_filter: b"StdCF".to_vec(),
+        owner_password: "owner-\u{FB01}le",
+        user_password: "user-\u{FB01}le",
+        permissions: lopdf::Permissions::all(),
+    })
+    .unwrap();
+    doc.encrypt(&state).unwrap();
+
+    let mut buffer = Vec::new();
+    doc.save_to(&mut buffer).unwrap();
+
+    for password in ["user-\u{FB01}le", "owner-\u{FB01}le", "user-file"] {
+        let loaded = Document::load_mem_with_options(&buffer, LoadOptions::with_password(password)).unwrap();
+        assert!(!loaded.is_encrypted(), "{password:?} should open the document");
+        assert!(extract_text(&loaded).contains("SASLprep Password!"));
+    }
+}
+
+#[cfg(not(feature = "async"))]
+#[test]
+fn test_load_mem_with_password() {
+    let mut doc = document_with_pages(&["Memory Loaded!"]);
+    encrypt(&mut doc, "mem_owner", "mem_user");
+
+    let mut buffer = Vec::new();
+    doc.save_to(&mut buffer).unwrap();
+
+    let loaded_doc = Document::load_mem_with_options(&buffer, LoadOptions::with_password("mem_user")).unwrap();
+    assert!(
+        !loaded_doc.is_encrypted(),
+        "Should not appear encrypted after decryption"
+    );
+    assert!(loaded_doc.encryption_state.is_some());
+    assert_eq!(loaded_doc.get_pages().len(), 1);
+}
+
+#[cfg(feature = "async")]
+#[tokio::test]
+async fn test_load_with_password_async() {
+    let mut doc = document_with_pages(&["Async Password Protected!"]);
+    encrypt(&mut doc, "async_owner", "async_user");
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let path = temp_dir.path().join("test_async_password.pdf");
+    doc.save(&path).unwrap();
+
+    let loaded_doc = Document::load_with_password(&path, "async_user").await.unwrap();
+    assert!(
+        !loaded_doc.is_encrypted(),
+        "Should not appear encrypted after decryption"
+    );
+    assert!(loaded_doc.encryption_state.is_some());
+    assert_eq!(loaded_doc.get_pages().len(), 1);
+}
+
+#[cfg(not(feature = "async"))]
+#[test]
+fn test_load_with_password_multipage_roundtrip() {
+    let texts = ["Page 1 Content!", "Page 2 Content!", "Page 3 Content!"];
+    let mut doc = document_with_pages(&texts);
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let unencrypted_path = temp_dir.path().join("multipage_unencrypted.pdf");
+    doc.save(&unencrypted_path).unwrap();
+    let unencrypted_size = std::fs::metadata(&unencrypted_path).unwrap().len();
+
+    encrypt(&mut doc, "owner_password", "test_password");
+    let encrypted_path = temp_dir.path().join("multipage_encrypted.pdf");
     doc.save(&encrypted_path).unwrap();
-    
-    // Now test loading the encrypted document asynchronously
-    let loaded_doc = Document::load(&encrypted_path).await.unwrap();
-    
-    // Verify the document was loaded and decrypted
-    assert!(loaded_doc.is_encrypted());
-    
-    // Check that we can access the decrypted content
-    let pages = loaded_doc.get_pages();
-    assert_eq!(pages.len(), 1);
-    
-    // Extract text to verify decryption worked
-    let page_numbers: Vec<u32> = pages.keys().cloned().collect();
-    let text = loaded_doc.extract_text(&page_numbers).unwrap();
-    assert!(text.contains("Hello, Async Encrypted World!"));
+
+    let mut loaded_doc = Document::load_with_password(&encrypted_path, "test_password").unwrap();
+    assert!(
+        !loaded_doc.is_encrypted(),
+        "Should not appear encrypted after decryption"
+    );
+    assert!(loaded_doc.encryption_state.is_some());
+    assert_eq!(loaded_doc.get_pages().len(), 3);
+
+    let text = extract_text(&loaded_doc);
+    for expected in texts {
+        assert!(text.contains(expected), "Should contain {expected:?}, got {text:?}");
+    }
+
+    // Saving a decrypted document keeps its content: a round-trip through the
+    // writer used to shrink a 197 KB file to a few hundred bytes.
+    let resaved_path = temp_dir.path().join("multipage_resaved.pdf");
+    loaded_doc.save(&resaved_path).unwrap();
+    assert!(
+        std::fs::metadata(&resaved_path).unwrap().len() > unencrypted_size / 2,
+        "Re-saved file is unexpectedly small"
+    );
+
+    let reloaded = Document::load(&resaved_path).unwrap();
+    assert_eq!(reloaded.get_pages().len(), 3);
+}
+
+#[cfg(not(feature = "async"))]
+#[test]
+fn test_load_with_password_with_compressed_streams() {
+    let mut doc = document_with_pages(&["Compressed Page 1!", "Compressed Page 2!"]);
+    for content_id in content_streams(&doc) {
+        let Object::Stream(stream) = doc.get_object_mut(content_id).unwrap() else {
+            unreachable!("page contents are streams");
+        };
+        stream.compress().unwrap();
+    }
+    encrypt(&mut doc, "owner_secret", "user_secret");
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let path = temp_dir.path().join("test_compressed_encrypted.pdf");
+    doc.save(&path).unwrap();
+
+    let loaded_doc = Document::load_with_password(&path, "user_secret").unwrap();
+    assert!(
+        !loaded_doc.is_encrypted(),
+        "Should not appear encrypted after decryption"
+    );
+    assert!(loaded_doc.encryption_state.is_some());
+    assert_eq!(loaded_doc.get_pages().len(), 2);
+    assert!(extract_text(&loaded_doc).contains("Compressed Page 1!"));
+}
+
+#[cfg(not(feature = "async"))]
+#[test]
+fn test_load_with_password_stream_with_endobj_bytes() {
+    // Binary stream data may contain "endobj", which must not be mistaken for
+    // the end of the stream.
+    let mut doc = document_with_pages(&["Test"]);
+    let Object::Stream(stream) = doc.get_object_mut(content_streams(&doc)[0]).unwrap() else {
+        unreachable!("page contents are streams");
+    };
+    stream.content.extend_from_slice(b"endobj fake marker");
+
+    let second_obj_id = doc.new_object_id();
+    doc.objects.insert(second_obj_id, Object::Integer(42));
+    encrypt(&mut doc, "owner_secret", "user_secret");
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let path = temp_dir.path().join("test_stream_with_endobj.pdf");
+    doc.save(&path).unwrap();
+
+    let loaded_doc = Document::load_with_password(&path, "user_secret").unwrap();
+    assert!(
+        loaded_doc.get_object(second_obj_id).is_ok(),
+        "Object behind the stream should be loaded"
+    );
+}
+
+#[cfg(not(feature = "async"))]
+#[test]
+fn test_was_encrypted_method() {
+    let mut doc = document_with_pages(&["Hello, Encrypted World!"]);
+    assert!(!doc.is_encrypted(), "Unencrypted doc should not be encrypted");
+    assert!(!doc.was_encrypted(), "Unencrypted doc was not originally encrypted");
+
+    encrypt(&mut doc, "owner", "user");
+    assert!(doc.is_encrypted(), "Should be encrypted after encrypt()");
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let path = temp_dir.path().join("test_was_encrypted.pdf");
+    doc.save(&path).unwrap();
+
+    // After loading with the correct password the document is decrypted, but
+    // it remembers that it was originally encrypted.
+    let loaded = Document::load_with_password(&path, "user").unwrap();
+    assert!(!loaded.is_encrypted(), "Should not appear encrypted after decryption");
+    assert!(loaded.was_encrypted(), "Should remember it was originally encrypted");
+
+    let loaded_locked = Document::load(&path).unwrap();
+    assert!(
+        loaded_locked.is_encrypted(),
+        "Should still appear encrypted without password"
+    );
+    assert!(
+        !loaded_locked.was_encrypted(),
+        "encryption_state not set when auth failed"
+    );
 }

@@ -122,7 +122,7 @@ fn build_annot(a: &OverlayAnnotation) -> Dictionary {
     d.set("Subtype", Object::Name(subtype));
     d.set(
         "Rect",
-        Object::Array(rect.iter().map(|v| Object::Real(*v as f32)).collect()),
+        Object::Array(rect.iter().map(|v| Object::Real(*v)).collect()),
     );
     match a {
         OverlayAnnotation::Highlight {
@@ -133,7 +133,7 @@ fn build_annot(a: &OverlayAnnotation) -> Dictionary {
         } => {
             let c = color_to_array(*color_rgb);
             d.set("C", c);
-            d.set("CA", Object::Real(*opacity));
+            d.set("CA", Object::Real(f64::from(*opacity)));
             if let Some(s) = contents {
                 d.set("Contents", Object::string_literal(s.clone()));
             }
@@ -177,7 +177,7 @@ fn build_annot(a: &OverlayAnnotation) -> Dictionary {
             ..
         } => {
             d.set("C", color_to_array(*color_rgb));
-            d.set("L", Object::Real(*width_pt));
+            d.set("L", Object::Real(f64::from(*width_pt)));
         }
         OverlayAnnotation::Shape {
             stroke_rgb,
@@ -185,7 +185,7 @@ fn build_annot(a: &OverlayAnnotation) -> Dictionary {
             ..
         } => {
             d.set("C", color_to_array(*stroke_rgb));
-            d.set("L", Object::Real(*stroke_width_pt));
+            d.set("L", Object::Real(f64::from(*stroke_width_pt)));
         }
         OverlayAnnotation::Stamp { name, .. } => {
             d.set("Contents", Object::string_literal(name.clone()));
@@ -229,8 +229,8 @@ fn highlight_appearance(rect: [f64; 4], color: [f32; 3], opacity: f32) -> lopdf:
     let mut gs = Dictionary::new();
     gs.set("Type", Object::Name(b"ExtGState".to_vec()));
     gs.set("BM", Object::Name(b"Multiply".to_vec()));
-    gs.set("CA", Object::Real(alpha as f32));
-    gs.set("ca", Object::Real(alpha as f32));
+    gs.set("CA", Object::Real(alpha));
+    gs.set("ca", Object::Real(alpha));
     let mut ext = Dictionary::new();
     ext.set("GS", Object::Dictionary(gs));
     let mut resources = Dictionary::new();
@@ -242,10 +242,10 @@ fn highlight_appearance(rect: [f64; 4], color: [f32; 3], opacity: f32) -> lopdf:
     dict.set(
         "BBox",
         Object::Array(vec![
-            Object::Real(x1 as f32),
-            Object::Real(y1 as f32),
-            Object::Real(x2 as f32),
-            Object::Real(y2 as f32),
+            Object::Real(x1),
+            Object::Real(y1),
+            Object::Real(x2),
+            Object::Real(y2),
         ]),
     );
     dict.set("Resources", Object::Dictionary(resources));
@@ -256,7 +256,7 @@ fn highlight_appearance(rect: [f64; 4], color: [f32; 3], opacity: f32) -> lopdf:
 }
 
 fn color_to_array(c: [f32; 3]) -> Object {
-    Object::Array(c.iter().map(|v| Object::Real(*v)).collect())
+    Object::Array(c.iter().map(|v| Object::Real(f64::from(*v))).collect())
 }
 
 fn page_object_id(inner: &lopdf::Document, page_1_indexed: usize) -> PdfResult<ObjectId> {

@@ -217,7 +217,7 @@ fn color_to_floats(c: [f32; 3]) -> [f64; 3] {
 fn obj_to_f64(o: &Object) -> Option<f64> {
     match o {
         Object::Integer(i) => Some(*i as f64),
-        Object::Real(f) => Some(*f as f64),
+        Object::Real(f) => Some(*f),
         _ => None,
     }
 }

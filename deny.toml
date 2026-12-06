@@ -26,15 +26,7 @@ unknown-git = "deny"
 
 [advisories]
 version = 1
-# RUSTSEC-2026-0187 — `lopdf` 0.33 has unbounded-recursion DoS in
-# `Document::load*` (~21 KB crafted file aborts via stack overflow).
-# The upstream fix is lopdf >=0.42, but the lopdf 0.34..0.42 range
-# breaks our existing API surface (Dictionary keys changed type, plus
-# several trait signatures). Until we migrate, ignore this advisory
-# and add a run-time depth cap in the loader as a mitigation (tracked
-# separately). Re-enable when lopdf is upgraded.
 ignore = [
-    "RUSTSEC-2026-0187",
     # `paste` and `ttf-parser` are transitive through wgpu and our
     # own font handling. No patched fork is currently vendored.
     # Re-evaluate when pinning upgrades.

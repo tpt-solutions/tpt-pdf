@@ -173,7 +173,7 @@ fn parse_annotation(
             let mut rgb = [1.0f32; 3];
             for (i, v) in a[..3].iter().enumerate() {
                 rgb[i] = match v {
-                    lopdf::Object::Real(r) => *r,
+                    lopdf::Object::Real(r) => *r as f32,
                     lopdf::Object::Integer(n) => *n as f32,
                     _ => return None,
                 };
@@ -360,7 +360,7 @@ fn rect_from_array(arr: &[lopdf::Object]) -> Option<[f64; 4]> {
     let mut out = [0.0f64; 4];
     for (i, o) in arr.iter().enumerate() {
         out[i] = match o {
-            lopdf::Object::Real(r) => f64::from(*r),
+            lopdf::Object::Real(r) => *r,
             lopdf::Object::Integer(n) => *n as f64,
             _ => return None,
         };

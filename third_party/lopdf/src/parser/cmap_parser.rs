@@ -1,16 +1,13 @@
 use crate::cmap_section::{ArrayOfTargetStrings, CMapParseError, CMapSection, CodeLen, SourceCode, SourceRangeMapping};
-use crate::parser::{comment, dict_dup, dictionary, eol, hex_char, name, NomResult, ParserInput};
+use crate::parser::{NomResult, ParserInput, comment, dict_dup, dictionary, eol, hex_char, name};
+use nom::Parser;
 use nom::branch::alt;
 pub use nom::bytes::complete::tag;
-use nom::combinator::map;
+use nom::combinator::{map, opt};
 use nom::error::ParseError;
-use nom::multi::{fold_many0, fold_many1, fold_many_m_n, many1, many_m_n, separated_list1};
+use nom::multi::{fold_many_m_n, fold_many0, fold_many1, many_m_n, many0, many1, separated_list1};
 use nom::sequence::{pair, preceded, separated_pair, terminated};
-use nom::Parser;
-use nom::{
-    character::complete::digit1,
-    sequence::delimited,
-};
+use nom::{character::complete::digit1, sequence::delimited};
 
 impl<E> From<nom::Err<E>> for CMapParseError {
     fn from(err: nom::Err<E>) -> Self {
@@ -34,7 +31,8 @@ fn cmap_stream(input: ParserInput) -> NomResult<Vec<CMapSection>> {
         cidinit_procset,
         cmap_resource_dictionary,
         (tag(&b"end"[..]), multispace0),
-    ).parse(input)
+    )
+    .parse(input)
 }
 
 fn space0(input: ParserInput) -> NomResult<()> {
@@ -61,6 +59,7 @@ fn multispace1(input: ParserInput) -> NomResult<()> {
 
 fn cidinit_procset(input: ParserInput) -> NomResult<()> {
     (
+        opt(tag("\u{FEFF}".as_bytes())),
         multispace0,
         tag(&b"/CIDInit"[..]),
         space0,
@@ -70,11 +69,20 @@ fn cidinit_procset(input: ParserInput) -> NomResult<()> {
         space1,
         tag(&b"begin"[..]),
         multispace1,
-    ).parse(input).map(|(i, _)| (i, ()))
+    )
+        .parse(input)
+        .map(|(i, _)| (i, ()))
 }
 
 fn cmap_resource_dictionary(input: ParserInput) -> NomResult<Vec<CMapSection>> {
-    let begin_parser = (digit1, space1, tag(&b"dict"[..]), space1, tag(&b"begin"[..]), multispace1);
+    let begin_parser = (
+        digit1,
+        space1,
+        tag(&b"dict"[..]),
+        space1,
+        tag(&b"begin"[..]),
+        multispace1,
+    );
     let end_parser = (tag(&b"end"[..]), multispace1);
     delimited(begin_parser, cmap_data, end_parser).parse(input)
 }
@@ -86,7 +94,7 @@ fn cmap_data(input: ParserInput) -> NomResult<Vec<CMapSection>> {
         tag(&b"CMapName"[..]),
         space1,
         tag(&b"currentdict"[..]),
-        space1,
+        space0,
         tag(&b"/CMap"[..]),
         space1,
         tag(&b"defineresource"[..]),
@@ -98,12 +106,21 @@ fn cmap_data(input: ParserInput) -> NomResult<Vec<CMapSection>> {
         (tag(&b"begincmap"[..]), multispace1),
         preceded(cmap_metadata, cmap_codespace_and_mappings),
         cmap_end,
-    ).parse(input)
+    )
+    .parse(input)
 }
 
 fn cmap_metadata(input: ParserInput) -> NomResult<()> {
-    let metadata_parser = alt((cid_system_info, cmap_name, cmap_type));
-    fold_many_m_n(1, 4, metadata_parser, || (), |_, _| ()).parse(input)
+    let metadata_parser = alt((
+        cid_system_info,
+        cmap_name,
+        cmap_type,
+        cmap_version,
+        uidoffset,
+        wmode,
+        xuid,
+    ));
+    fold_many_m_n(1, 7, metadata_parser, || (), |_, _| ()).parse(input)
 }
 
 fn cid_system_info(input: ParserInput) -> NomResult<()> {
@@ -112,19 +129,85 @@ fn cid_system_info(input: ParserInput) -> NomResult<()> {
     (
         tag(&b"/CIDSystemInfo"[..]),
         multispace0,
-        alt((dictionary, dict_dup)),
-        multispace1,
+        alt((terminated(dictionary, multispace0), terminated(dict_dup, multispace1))),
         tag(&b"def"[..]),
         multispace1,
-    ).parse(input).map(|(i, _)| (i, ()))
+    )
+        .parse(input)
+        .map(|(i, _)| (i, ()))
 }
 
 fn cmap_name(input: ParserInput) -> NomResult<()> {
-    (tag(&b"/CMapName"[..]), space0, name, space1, tag(&b"def"[..]), multispace1).parse(input).map(|(i, _)| (i, ()))
+    (
+        tag(&b"/CMapName"[..]),
+        space0,
+        name,
+        space1,
+        tag(&b"def"[..]),
+        multispace1,
+    )
+        .parse(input)
+        .map(|(i, _)| (i, ()))
 }
 
 fn cmap_type(input: ParserInput) -> NomResult<()> {
-    (tag(&b"/CMapType"[..]), space1, digit1, space1, tag(&b"def"[..]), multispace1).parse(input).map(|(i, _)| (i, ()))
+    (
+        tag(&b"/CMapType"[..]),
+        space1,
+        digit1,
+        space1,
+        tag(&b"def"[..]),
+        multispace1,
+    )
+        .parse(input)
+        .map(|(i, _)| (i, ()))
+}
+
+fn cmap_version(input: ParserInput) -> NomResult<()> {
+    let version = (digit1, opt((tag(&b"."[..]), digit1)));
+    (
+        tag(&b"/CMapVersion"[..]),
+        space1,
+        version,
+        space1,
+        tag(&b"def"[..]),
+        multispace1,
+    )
+        .parse(input)
+        .map(|(i, _)| (i, ()))
+}
+
+fn wmode(input: ParserInput) -> NomResult<()> {
+    (
+        tag(&b"/WMode"[..]),
+        space1,
+        digit1,
+        space1,
+        tag(&b"def"[..]),
+        multispace1,
+    )
+        .parse(input)
+        .map(|(i, _)| (i, ()))
+}
+
+fn uidoffset(input: ParserInput) -> NomResult<()> {
+    (
+        tag(&b"/UIDOffset"[..]),
+        space1,
+        digit1,
+        space1,
+        tag(&b"def"[..]),
+        multispace1,
+    )
+        .parse(input)
+        .map(|(i, _)| (i, ()))
+}
+
+fn xuid(input: ParserInput) -> NomResult<()> {
+    let array = (tag(&b"["[..]), separated_list1(space1, digit1), tag(&b"]"[..]));
+    (tag(&b"/XUID"[..]), space1, array, space1, tag(&b"def"[..]), multispace1)
+        .parse(input)
+        .map(|(i, _)| (i, ()))
 }
 
 fn cmap_codespace_and_mappings(input: ParserInput) -> NomResult<Vec<CMapSection>> {
@@ -176,20 +259,30 @@ fn bf_char_section(input: ParserInput) -> NomResult<CMapSection> {
     let begin_section = (digit1, space1, tag(&b"beginbfchar"[..]), multispace1);
     let end_section = (tag(&b"endbfchar"[..]), multispace1);
     let bf_char_line = delimited(space0, separated_pair(source_code, space0, target_string), multispace1);
-    let (rest_of_input, bf_char_mappings) = delimited(begin_section, many1(bf_char_line), end_section).parse(input)?;
+    // Some real-world ToUnicode CMaps contain sections like `0 beginbfchar ... endbfchar`.
+    // Accept empty sections to avoid failing extraction (specifically calling extract_text)
+    let (rest_of_input, bf_char_mappings) = delimited(begin_section, many0(bf_char_line), end_section).parse(input)?;
     Ok((rest_of_input, CMapSection::BfChar(bf_char_mappings)))
 }
 
 fn target_string(input: ParserInput) -> NomResult<Vec<u16>> {
     // according to specification dstString can be up to 512 bytes
     // in ToUnicode cmap these should be 2-byte big endian Unicode values
-    delimited(tag(&b"<"[..]), many_m_n(1, 256, terminated(hex_u16, multispace0)), tag(&b">"[..])).parse(input)
+    delimited(
+        tag(&b"<"[..]),
+        many_m_n(1, 256, terminated(hex_u16, multispace0)),
+        tag(&b">"[..]),
+    )
+    .parse(input)
 }
 
 fn bf_range_section(input: ParserInput) -> NomResult<CMapSection> {
     let begin_section = (digit1, space1, tag(&b"beginbfrange"[..]), multispace1);
     let end_section = (tag(&b"endbfrange"[..]), multispace1);
-    let (rest_of_input, bf_range_mappings) = delimited(begin_section, many1(bf_range_line), end_section).parse(input)?;
+    // Some real-world ToUnicode CMaps contain sections like `0 beginbfrange ... endbfrange`.
+    // Accept empty sections to avoid failing extraction (specifically calling extract_text)
+    let (rest_of_input, bf_range_mappings) =
+        delimited(begin_section, many0(bf_range_line), end_section).parse(input)?;
     Ok((rest_of_input, CMapSection::BfRange(bf_range_mappings)))
 }
 
@@ -207,7 +300,8 @@ fn range_target_array(input: ParserInput) -> NomResult<ArrayOfTargetStrings> {
         (tag(&b"["[..]), space0),
         separated_list1(space1, target_string),
         (space0, tag(&b"]"[..])),
-    ).parse(input)
+    )
+    .parse(input)
 }
 
 #[cfg(test)]
@@ -215,13 +309,13 @@ mod tests {
     use super::*;
 
     fn test_span(s: &'_ [u8]) -> ParserInput<'_> {
-        ParserInput::new_extra(s, "")
+        s
     }
     #[test]
     fn parse_1byte_source_code() {
         let data = b"<0A>";
         let (rem, res) = source_code(test_span(data)).unwrap();
-        assert_eq!(*rem, b"");
+        assert_eq!(rem, b"");
         assert_eq!(res, (0x0a, 1));
     }
 
@@ -229,7 +323,7 @@ mod tests {
     fn parse_source_code() {
         let data = b"<080F>";
         let (rem, res) = source_code(test_span(data)).unwrap();
-        assert_eq!(*rem, b"");
+        assert_eq!(rem, b"");
         assert_eq!(res, (0x080f, 2));
     }
 
@@ -249,7 +343,7 @@ mod tests {
     fn parse_code_range_pair() {
         let data = b"<080F> <08FF> ";
         let (rem, res) = code_range_pair(test_span(data)).unwrap();
-        assert_eq!(*rem, b" ");
+        assert_eq!(rem, b" ");
         assert_eq!(res, (0x080f, 0x08ff, 2));
     }
 
@@ -258,7 +352,7 @@ mod tests {
         let data = b"<080F><08FF>";
 
         let (rem, res) = code_range_pair(test_span(data)).unwrap();
-        assert_eq!(*rem, b"");
+        assert_eq!(rem, b"");
         assert_eq!(res, (0x080f, 0x08ff, 2));
     }
 
@@ -272,14 +366,14 @@ mod tests {
     fn parse_bfrange_line() {
         let data = b"<080f> <08ff> <09000110>\n";
         let (rem, res) = bf_range_line(test_span(data)).unwrap();
-        assert_eq!(*rem, b"");
+        assert_eq!(rem, b"");
         assert_eq!(res, ((0x080f, 0x08ff, 2), vec![vec![0x0900, 0x0110]]));
     }
     #[test]
     fn parse_bfrange_line_without_spaces() {
         let data = b"<080f><08ff><09000110>\n";
         let (rem, res) = bf_range_line(test_span(data)).unwrap();
-        assert_eq!(*rem, b"");
+        assert_eq!(rem, b"");
         assert_eq!(res, ((0x080f, 0x08ff, 2), vec![vec![0x0900, 0x0110]]));
     }
 
@@ -287,7 +381,7 @@ mod tests {
     fn parse_bfrange_line_array() {
         let data = b"<080f> <08ff> [ <09000110> <08fe> ] \n";
         let (rem, res) = bf_range_line(test_span(data)).unwrap();
-        assert_eq!(*rem, b"");
+        assert_eq!(rem, b"");
         assert_eq!(res, ((0x080f, 0x08ff, 2), vec![vec![0x0900, 0x0110], vec![0x08fe]]));
     }
     #[test]
@@ -302,7 +396,7 @@ mod tests {
             <0000> <FFFF> \n\
         endcodespacerange\n";
         let (rem, res) = codespace_range_section(test_span(data)).unwrap();
-        assert_eq!(*rem, b"");
+        assert_eq!(rem, b"");
         assert_eq!(res, CMapSection::CsRange(vec![(0x0000, 0xffff, 2)]));
     }
 
@@ -315,7 +409,7 @@ mod tests {
         endbfrange\n";
 
         let (rem, res) = bf_range_section(test_span(data)).unwrap();
-        assert_eq!(*rem, b"");
+        assert_eq!(rem, b"");
         assert_eq!(
             res,
             CMapSection::BfRange(vec![
@@ -335,7 +429,7 @@ mod tests {
             <20> <0020>\n\
         endbfchar\n";
         let (rem, res) = bf_char_section(test_span(data)).unwrap();
-        assert_eq!(*rem, b"");
+        assert_eq!(rem, b"");
         assert_eq!(
             res,
             CMapSection::BfChar(vec![
@@ -377,21 +471,74 @@ end def
     }
 
     #[test]
-    fn parse_cmap_name() {
-        let data = b"/CMapName /Adobe-Identity-UCS def\n";
-        assert!(cmap_name(test_span(data)).is_ok())
+    fn parse_cid_system_info_without_space_before_def() {
+        let data = b"/CIDSystemInfo << /Registry(Adobe) /Ordering(UCS) /Supplement 0>>def\n";
+        assert!(cid_system_info(test_span(data)).is_ok())
     }
 
     #[test]
-    fn parse_cmap_name2() {
-        let data = b"/CMapName /Adobe-UCS-0 def\n";
-        assert!(cmap_name(test_span(data)).is_ok())
+    fn parse_cmap_without_spaces_around_delimiters() {
+        // Shape emitted by Polaris Office: no white-space before `def` after `>>`,
+        // nor between `currentdict` and `/CMap`.
+        let data = b"/CIDInit/ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry(Adobe) /Ordering(UCS) /Supplement 0>>def
+/CMapName /Adobe-Identity-UCS def
+1 begincodespacerange
+<0000> <ffff>
+endcodespacerange
+1 beginbfchar
+<0c6d> <2460>
+endbfchar
+endcmap
+CMapName currentdict/CMap defineresource pop
+end
+end
+";
+        let (_, sections) = cmap_stream(test_span(data)).unwrap();
+        assert!(sections.contains(&CMapSection::BfChar(vec![((0x0c6d, 2), vec![0x2460])])));
+    }
+
+    #[test]
+    fn parse_cmap_name() {
+        for name in [
+            &b"/CMapName /Adobe-Identity-UCS def\n"[..],
+            b"/CMapName /Adobe-UCS-0 def\n",
+        ] {
+            assert!(cmap_name(test_span(name)).is_ok())
+        }
     }
 
     #[test]
     fn parse_cmap_type() {
         let data = b"/CMapType 2 def\n";
         assert!(cmap_type(test_span(data)).is_ok())
+    }
+
+    #[test]
+    fn parse_cmap_version() {
+        for version in [&b"/CMapVersion 0 def\n"[..], b"/CMapVersion 10.001 def\n"] {
+            assert!(cmap_version(test_span(version)).is_ok())
+        }
+    }
+
+    #[test]
+    fn parse_uidoffset() {
+        let data = b"/UIDOffset 950 def\n";
+        assert!(uidoffset(test_span(data)).is_ok())
+    }
+
+    #[test]
+    fn parse_xuid() {
+        let data = b"/XUID [1 10 25343] def\n";
+        assert!(xuid(test_span(data)).is_ok())
+    }
+
+    #[test]
+    fn parse_wmode() {
+        let data = b"/WMode 0 def\n";
+        assert!(wmode(test_span(data)).is_ok())
     }
 
     #[test]
@@ -993,7 +1140,45 @@ end
 %%EOF
 ";
         let res = cmap_stream(test_span(data));
-        println!("{:#?}", res);
         assert!(res.is_ok())
+    }
+
+    #[test]
+    fn parse_cmap_byte_order_mark() {
+        let data = b"\xEF\xBB\xBF/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe)/Ordering (UCS)/Supplement 0>> def
+/CMapName /Adobe-Identity-UCS def /CMapType 2 def
+1 begincodespacerange
+<0003><0081>
+endcodespacerange
+23 beginbfrange
+<0025><0025><0042>
+<004F><004F><006C>
+<0052><0052><006F>
+<0046><0046><0063>
+<004E><004E><006B>
+<0048><0048><0065>
+<0047><0047><0064>
+<0003><0003><0020>
+<0049><0049><0066>
+<0055><0055><0072>
+<0051><0051><006E>
+<005A><005A><0077>
+<0044><0044><0061>
+<0053><0053><0070>
+<004C><004C><0069>
+<0057><0057><0074>
+<0012><0012><002F>
+<0029><0029><0046>
+<0081><0081><00FC>
+<0031><0031><004E>
+<0058><0058><0075>
+<004A><004A><0067>
+<0056><0056><0073>
+endbfrange
+endcmap CMapName currentdict /CMap defineresource pop end end";
+        assert!(cmap_stream(test_span(data)).is_ok())
     }
 }

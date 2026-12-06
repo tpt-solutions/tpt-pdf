@@ -75,8 +75,14 @@ impl PdfDocument {
                 )));
             }
         }
-        let doc =
-            lopdf::Document::load_mem(data).map_err(|e| crate::PdfError::Parse(e.to_string()))?;
+        // Strict parsing: lopdf 0.48 otherwise rebuilds a damaged xref table, which
+        // the loader used before the upgrade rejected. Keep rejecting such files.
+        let options = lopdf::LoadOptions {
+            strict: true,
+            ..Default::default()
+        };
+        let doc = lopdf::Document::load_mem_with_options(data, options)
+            .map_err(|e| crate::PdfError::Parse(e.to_string()))?;
         Self::from_lopdf(doc)
     }
 
@@ -266,7 +272,7 @@ impl Catalog {
 
 fn object_to_f64(obj: &lopdf::Object) -> PdfResult<f64> {
     match obj {
-        lopdf::Object::Real(r) => Ok(*r as f64),
+        lopdf::Object::Real(r) => Ok(*r),
         lopdf::Object::Integer(i) => Ok(*i as f64),
         _ => Err(crate::PdfError::Parse("Expected numeric value".into())),
     }
@@ -487,7 +493,7 @@ fn lopdf_object_to_pdf_object(obj: lopdf::Object) -> PdfObject {
         LoObject::Null => PdfObject::Null,
         LoObject::Boolean(b) => PdfObject::Boolean(b),
         LoObject::Integer(i) => PdfObject::Integer(i),
-        LoObject::Real(r) => PdfObject::Real(r as f64),
+        LoObject::Real(r) => PdfObject::Real(r),
         LoObject::Name(n) => PdfObject::Name(String::from_utf8_lossy(&n).into_owned()),
         LoObject::String(s, _) => PdfObject::String(PdfString(s)),
         LoObject::Array(arr) => {

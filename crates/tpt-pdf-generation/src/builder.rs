@@ -504,8 +504,8 @@ impl PdfBuilder {
                 Object::Array(vec![
                     Object::Real(0.0),
                     Object::Real(0.0),
-                    Object::Real(w as f32),
-                    Object::Real(h as f32),
+                    Object::Real(w),
+                    Object::Real(h),
                 ]),
             );
             page_dict.set(b"Resources", Object::Dictionary(resources_dict));

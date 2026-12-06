@@ -15,9 +15,7 @@ fn load_document(path: &str) -> Result<Document, lopdf::Error> {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(async move {
-            Document::load(path).await
-        })
+        .block_on(async move { Document::load(path).await })
 }
 
 fn main() {
@@ -45,49 +43,47 @@ fn main() {
 fn analyze_pages(doc: &Document) {
     let pages = doc.get_pages();
     println!("Total pages: {}", pages.len());
-    
+
     // Check if we have object streams
     let mut obj_streams = Vec::new();
     for (id, obj) in &doc.objects {
-        if let Object::Stream(stream) = obj {
-            if let Ok(type_obj) = stream.dict.get(b"Type") {
-                if let Ok(type_name) = type_obj.as_name() {
-                    if type_name == b"ObjStm" {
-                        obj_streams.push(id.0);
-                    }
-                }
-            }
+        if let Object::Stream(stream) = obj
+            && let Ok(type_obj) = stream.dict.get(b"Type")
+            && let Ok(type_name) = type_obj.as_name()
+            && type_name == b"ObjStm"
+        {
+            obj_streams.push(id.0);
         }
     }
-    
+
     if !obj_streams.is_empty() {
         println!("\nObject streams found: {:?}", obj_streams);
     }
-    
+
     println!("\nAnalyzing pages:");
     for (page_num, &page_id) in pages.iter() {
         println!("\n{}", "-".repeat(60));
         println!("Page {}: Object {} 0 R", page_num, page_id.0);
-        
+
         match doc.get_object(page_id) {
             Ok(Object::Dictionary(page_dict)) => {
                 // Check page type
                 if let Ok(type_obj) = page_dict.get(b"Type") {
                     println!("  Type: {:?}", type_obj);
                 }
-                
+
                 // Check Contents
                 match page_dict.get(b"Contents") {
                     Ok(Object::Reference(content_id)) => {
                         println!("  Contents: {} {} R", content_id.0, content_id.1);
-                        check_content_stream(&doc, *content_id);
+                        check_content_stream(doc, *content_id);
                     }
                     Ok(Object::Array(contents)) => {
                         println!("  Contents array with {} elements:", contents.len());
                         for (i, content_ref) in contents.iter().enumerate() {
                             if let Object::Reference(content_id) = content_ref {
                                 println!("    [{}] {} {} R", i, content_id.0, content_id.1);
-                                check_content_stream(&doc, *content_id);
+                                check_content_stream(doc, *content_id);
                             }
                         }
                     }
@@ -98,12 +94,12 @@ fn analyze_pages(doc: &Document) {
                         println!("  Contents: ERROR - {}", e);
                     }
                 }
-                
+
                 // Check Resources
                 match page_dict.get(b"Resources") {
                     Ok(Object::Reference(res_id)) => {
                         println!("  Resources: {} {} R", res_id.0, res_id.1);
-                        check_object_location(&doc, *res_id);
+                        check_object_location(doc, *res_id);
                     }
                     Ok(Object::Dictionary(_)) => {
                         println!("  Resources: Inline dictionary");
@@ -121,7 +117,7 @@ fn analyze_pages(doc: &Document) {
             }
             Err(e) => {
                 println!("  ERROR: Cannot get page object: {}", e);
-                check_object_location(&doc, page_id);
+                check_object_location(doc, page_id);
             }
         }
     }
@@ -135,7 +131,7 @@ fn check_content_stream(doc: &Document, content_id: (u32, u16)) {
             if let Ok(filter) = stream.dict.get(b"Filter") {
                 println!("      Filter: {:?}", filter);
             }
-            
+
             // Try to get decompressed content
             match stream.decompressed_content() {
                 Ok(content) => {
@@ -162,8 +158,11 @@ fn check_object_location(doc: &Document, obj_id: (u32, u16)) {
     if doc.objects.contains_key(&obj_id) {
         println!("      Note: Object exists in document");
     } else {
-        println!("      WARNING: Object {} {} R not found in document!", obj_id.0, obj_id.1);
-        
+        println!(
+            "      WARNING: Object {} {} R not found in document!",
+            obj_id.0, obj_id.1
+        );
+
         // Check xref
         if let Some(xref_entry) = doc.reference_table.get(obj_id.0) {
             println!("      Xref entry: {:?}", xref_entry);

@@ -206,7 +206,7 @@ pub fn embed_true_type(
                 .collect(),
         ),
     );
-    font_descriptor.set(b"ItalicAngle", Object::Real(metrics.italic_angle as f32));
+    font_descriptor.set(b"ItalicAngle", Object::Real(metrics.italic_angle));
     font_descriptor.set(b"Ascent", Object::Integer(metrics.ascent));
     font_descriptor.set(b"Descent", Object::Integer(metrics.descent));
     font_descriptor.set(b"CapHeight", Object::Integer(metrics.cap_height));

@@ -1,16 +1,15 @@
 use log::warn;
 
 use crate::{
+    DEFAULT_MAX_DECOMPRESSED_SIZE, Error, Result,
     content::{Content, Operation},
     document::Document,
     encodings::Encoding,
     error::ParseError,
     object::Object::Name,
-    parser::ParserInput,
     xref::{Xref, XrefEntry, XrefType},
-    Error, Result,
 };
-use crate::{parser, Dictionary, Object, ObjectId, Stream};
+use crate::{Dictionary, Object, ObjectId, Stream, parser};
 use std::{
     collections::BTreeMap,
     io::{Cursor, Read},
@@ -19,8 +18,20 @@ use std::{
 impl Content<Vec<Operation>> {
     /// Decode content operations.
     pub fn decode(data: &[u8]) -> Result<Self> {
-        parser::content(ParserInput::new_extra(data, "content operations"))
-            .ok_or(ParseError::InvalidContentStream.into())
+        parser::content(data).ok_or(ParseError::InvalidContentStream.into())
+    }
+
+    /// Decode content operations one at a time without collecting them.
+    ///
+    /// Yields the operations [`Content::decode`] returns, or its error at the point
+    /// where the decode fails.
+    pub fn decode_iter(data: &[u8]) -> parser::ContentOperations<'_> {
+        parser::ContentOperations::new(data)
+    }
+
+    /// Strict decode content operations.
+    pub fn decode_strict(data: &[u8]) -> Result<Self> {
+        parser::content_strict(data).map_err(|e| e.into())
     }
 }
 
@@ -34,7 +45,7 @@ impl Stream {
 impl Document {
     /// Get decoded page content;
     pub fn get_and_decode_page_content(&self, page_id: ObjectId) -> Result<Content<Vec<Operation>>> {
-        let content_data = self.get_page_content(page_id)?;
+        let content_data = self.get_page_content(page_id);
         Content::decode(&content_data)
     }
 
@@ -45,8 +56,30 @@ impl Document {
         Ok(())
     }
 
+    /// Extract text from the given pages.
+    ///
+    /// The decompressed content of each page is bounded by
+    /// [`DEFAULT_MAX_DECOMPRESSED_SIZE`](crate::DEFAULT_MAX_DECOMPRESSED_SIZE); a page
+    /// over it fails with
+    /// [`DecompressError::MemoryLimitExceeded`](crate::DecompressError::MemoryLimitExceeded).
+    /// Use [`Document::extract_text_with_limit`] to choose a different bound.
     pub fn extract_text(&self, page_numbers: &[u32]) -> Result<String> {
-        let text_fragments = self.extract_text_chunks(page_numbers);
+        self.extract_text_inner(page_numbers, Some(DEFAULT_MAX_DECOMPRESSED_SIZE))
+    }
+
+    /// Extract text from the given pages, bounding the total decompressed content
+    /// of each page to `max_decompressed_size` bytes.
+    ///
+    /// Page content is decoded via [`Document::get_page_content_with_limit`], so a
+    /// small compressed content stream cannot inflate without limit. Returns
+    /// [`DecompressError::MemoryLimitExceeded`](crate::DecompressError::MemoryLimitExceeded)
+    /// if any requested page's content would exceed the limit.
+    pub fn extract_text_with_limit(&self, page_numbers: &[u32], max_decompressed_size: usize) -> Result<String> {
+        self.extract_text_inner(page_numbers, Some(max_decompressed_size))
+    }
+
+    fn extract_text_inner(&self, page_numbers: &[u32], limit: Option<usize>) -> Result<String> {
+        let text_fragments = self.extract_text_chunks_inner(page_numbers, limit);
         let mut text = String::new();
         for maybe_text_fragment in text_fragments.into_iter() {
             let text_fragment = maybe_text_fragment?;
@@ -56,12 +89,32 @@ impl Document {
         Ok(text)
     }
 
+    /// Extract text from the given pages as separate chunks.
+    ///
+    /// The decompressed content of each page is bounded by
+    /// [`DEFAULT_MAX_DECOMPRESSED_SIZE`](crate::DEFAULT_MAX_DECOMPRESSED_SIZE); a page
+    /// over it yields an `Err` chunk. Use [`Document::extract_text_chunks_with_limit`]
+    /// to choose a different bound.
     pub fn extract_text_chunks(&self, page_numbers: &[u32]) -> Vec<Result<String>> {
+        self.extract_text_chunks_inner(page_numbers, Some(DEFAULT_MAX_DECOMPRESSED_SIZE))
+    }
+
+    /// Counterpart to [`Document::extract_text_chunks`] with a caller-chosen bound on the
+    /// total decompressed content of each page to `max_decompressed_size` bytes.
+    /// A page whose content exceeds the limit yields an `Err` chunk carrying
+    /// [`DecompressError::MemoryLimitExceeded`](crate::DecompressError::MemoryLimitExceeded).
+    pub fn extract_text_chunks_with_limit(
+        &self, page_numbers: &[u32], max_decompressed_size: usize,
+    ) -> Vec<Result<String>> {
+        self.extract_text_chunks_inner(page_numbers, Some(max_decompressed_size))
+    }
+
+    fn extract_text_chunks_inner(&self, page_numbers: &[u32], limit: Option<usize>) -> Vec<Result<String>> {
         let pages: BTreeMap<u32, (u32, u16)> = self.get_pages();
         page_numbers
             .iter()
             .flat_map(|page_number| {
-                let result = self.extract_text_chunks_from_page(&pages, *page_number);
+                let result = self.extract_text_chunks_from_page(&pages, *page_number, limit);
                 match result {
                     Ok(text_chunks) => text_chunks,
                     Err(err) => vec![Err(err)],
@@ -71,7 +124,7 @@ impl Document {
     }
 
     fn extract_text_chunks_from_page(
-        &self, pages: &BTreeMap<u32, (u32, u16)>, page_number: u32,
+        &self, pages: &BTreeMap<u32, (u32, u16)>, page_number: u32, limit: Option<usize>,
     ) -> Result<Vec<Result<String>>> {
         let mut collected_chunks_and_errs: Vec<std::result::Result<String, Error>> = Vec::new();
 
@@ -79,15 +132,24 @@ impl Document {
         let fonts = self.get_page_fonts(page_id)?;
         let encodings: BTreeMap<Vec<u8>, Encoding> = fonts
             .into_iter()
-            .filter_map(|(name, font)| match font.get_font_encoding(self) {
-                Ok(it) => Some((name, it)),
-                Err(err) => {
-                    collected_chunks_and_errs.push(Err(err));
-                    None
+            .filter_map(|(name, font)| {
+                let encoding = match limit {
+                    Some(max) => font.get_font_encoding_with_limit(self, max),
+                    None => font.get_font_encoding(self),
+                };
+                match encoding {
+                    Ok(it) => Some((name, it)),
+                    Err(err) => {
+                        collected_chunks_and_errs.push(Err(err));
+                        None
+                    }
                 }
             })
             .collect();
-        let content_data = self.get_page_content(page_id)?;
+        let content_data = match limit {
+            Some(max) => self.get_page_content_with_limit(page_id, max)?,
+            None => self.get_page_content(page_id),
+        };
         let content = Content::decode(&content_data)?;
 
         // each text with different encoding is extracted as separate chunk
@@ -123,11 +185,42 @@ impl Document {
                     }
                     None => warn!("Could not decode extracted text"),
                 },
-                "ET" => {
-                    if !current_text.ends_with('\n') {
-                        current_text.push('\n')
+                // PDF 32000-1 §9.4.3: `'` is `T* Tj` — move to the next line, then show
+                // the single string operand.
+                "'" => match current_encoding {
+                    Some(encoding) => {
+                        if !current_text.ends_with('\n') {
+                            current_text.push('\n');
+                        }
+                        let res = collect_text(&mut current_text, encoding, &operation.operands);
+                        if let Err(err) = res {
+                            collected_chunks_and_errs.push(Err(err));
+                        }
                     }
-                }
+                    None => warn!("Could not decode extracted text"),
+                },
+                // PDF 32000-1 §9.4.3: `"` is `aw Tw ac Tc T* Tj`. Operands 0/1 only affect
+                // rendering spacing; operand 2 is the string to show.
+                "\"" => match current_encoding {
+                    Some(encoding) => {
+                        if !current_text.ends_with('\n') {
+                            current_text.push('\n');
+                        }
+                        if let Some(string_operand) = operation.operands.get(2) {
+                            let res = collect_text(&mut current_text, encoding, std::slice::from_ref(string_operand));
+                            if let Err(err) = res {
+                                collected_chunks_and_errs.push(Err(err));
+                            }
+                        }
+                    }
+                    None => warn!("Could not decode extracted text"),
+                },
+                // PDF 32000-1 §9.4.2: `T*` moves to the next line, approximated as `\n`
+                // like the `ET` arm above.
+                "T*" if !current_text.ends_with('\n') => current_text.push('\n'),
+                "T*" => {}
+                "ET" if !current_text.ends_with('\n') => current_text.push('\n'),
+                "ET" => {}
                 _ => {}
             }
         }
@@ -151,7 +244,7 @@ impl Document {
             .into_iter()
             .map(|(name, font)| font.get_font_encoding(self).map(|it| (name, it)))
             .collect::<Result<BTreeMap<Vec<u8>, Encoding>>>()?;
-        let content_data = self.get_page_content(page_id)?;
+        let content_data = self.get_page_content(page_id);
         let mut content = Content::decode(&content_data)?;
         let mut current_encoding = None;
         for operation in &mut content.operations {
@@ -164,14 +257,12 @@ impl Document {
                         .as_name()?;
                     current_encoding = encodings.get(current_font);
                 }
-                "Tj" | "TJ" => {
-                    match current_encoding {
-                        Some(encoding) => {
-                            try_to_replace_encoded_text(operation, encoding, text, other_text, default_str.unwrap_or(""))?
-                        }
-                        None => {
-                            warn!("Could not decode extracted text, some of the occurances might not be properly replaced")
-                        }
+                "Tj" | "TJ" => match current_encoding {
+                    Some(encoding) => {
+                        try_to_replace_encoded_text(operation, encoding, text, other_text, default_str.unwrap_or(""))?
+                    }
+                    None => {
+                        warn!("Could not decode extracted text, some of the occurances might not be properly replaced")
                     }
                 },
                 _ => {}
@@ -182,29 +273,25 @@ impl Document {
     }
 
     pub fn replace_partial_text(
-        &mut self,
-        page_number: u32,
-        search_text: &str,
-        replacement_text: &str,
-        default_char: Option<&str>,
+        &mut self, page_number: u32, search_text: &str, replacement_text: &str, default_char: Option<&str>,
     ) -> Result<usize> {
         let page = page_number.saturating_sub(1) as usize;
         let page_id = self
             .page_iter()
             .nth(page)
             .ok_or(Error::PageNumberNotFound(page_number))?;
-        
+
         let encodings: BTreeMap<Vec<u8>, Encoding> = self
             .get_page_fonts(page_id)?
             .into_iter()
             .map(|(name, font)| font.get_font_encoding(self).map(|it| (name, it)))
             .collect::<Result<BTreeMap<Vec<u8>, Encoding>>>()?;
-        
-        let content_data = self.get_page_content(page_id)?;
+
+        let content_data = self.get_page_content(page_id);
         let mut content = Content::decode(&content_data)?;
         let mut current_encoding = None;
         let mut replacement_count = 0;
-        
+
         for operation in &mut content.operations {
             match operation.operator.as_ref() {
                 "Tf" => {
@@ -231,12 +318,12 @@ impl Document {
                 _ => {}
             }
         }
-        
+
         if replacement_count > 0 {
             let modified_content = content.encode()?;
             self.change_page_content(page_id, modified_content)?;
         }
-        
+
         Ok(replacement_count)
     }
 
@@ -289,22 +376,25 @@ fn collect_text(text: &mut String, encoding: &Encoding, operands: &[Object]) -> 
     for operand in operands.iter() {
         match operand {
             Object::String(bytes, _) => {
-                text.push_str(&Document::decode_text(encoding, bytes)?);
+                encoding.write_to_string(bytes, text)?;
             }
             Object::Array(arr) => {
                 collect_text(text, encoding, arr)?;
                 text.push(' ');
             }
-            Object::Integer(i) => {
-                if *i < -100 {
-                    text.push(' ');
-                }
+            Object::Integer(i) if *i < -100 => {
+                text.push(' ');
             }
             _ => {}
         }
     }
     Ok(())
 }
+
+/// The characters of `s` starting at character index `start`, up to `len` of
+/// them. Indices are counted in characters, not bytes, so a multi-byte
+/// character is never split. Note that `len == 0` yields one character, not
+/// none; this is long-standing behavior relied on by the sole caller.
 pub fn substr(s: &str, start: usize, len: usize) -> &str {
     let mut indices = s.char_indices();
 
@@ -325,29 +415,54 @@ pub fn substr(s: &str, start: usize, len: usize) -> &str {
 
     &s[start_idx..end_idx]
 }
+
+/// Everything from character index `start` to the end of `s`.
 pub fn substring(s: &str, start: usize) -> &str {
     s.char_indices().nth(start).map(|(idx, _)| &s[idx..]).unwrap_or("")
 }
 
 fn encode(encoding: &Encoding, txt: &str, default_str: &str) -> Vec<u8> {
-    if txt.chars().count() > 1 {
-        let mut cur = 0;
-        let mut result = Vec::new();
-        while cur < txt.chars().count() {
-            let c = substr(txt, cur, 1);
-            result.extend_from_slice(&encode(encoding, c, default_str));
-            cur += 1;
+    let mut chars = txt.chars();
+    match (chars.next(), chars.next()) {
+        // More than one character: encode each on its own, into one buffer.
+        (Some(first), Some(second)) => {
+            let mut result = Vec::with_capacity(txt.len());
+            result.extend_from_slice(&encode_one(encoding, first, default_str));
+            result.extend_from_slice(&encode_one(encoding, second, default_str));
+            for c in chars {
+                result.extend_from_slice(&encode_one(encoding, c, default_str));
+            }
+            result
         }
-        result
-    } else {
-        let encoded_bytes = Document::encode_text(encoding, txt);
-        if !encoded_bytes.is_empty() {
-            encoded_bytes
-        } else {
-            Document::encode_text(encoding, default_str)
+        // Exactly one character: encode it directly.
+        (Some(c), None) => encode_one(encoding, c, default_str),
+        // Empty: nothing to encode, but keep the caller's fallback contract.
+        (None, _) => {
+            let encoded = Document::encode_text(encoding, txt);
+            if encoded.is_empty() {
+                Document::encode_text(encoding, default_str)
+            } else {
+                encoded
+            }
         }
     }
 }
+
+/// Encode a single character, falling back to `default_str` when the encoding
+/// has no entry for it.
+fn encode_one(encoding: &Encoding, c: char, default_str: &str) -> Vec<u8> {
+    // A scratch buffer, so the common one-character case does not allocate a
+    // `String` per character on the text-extraction path.
+    let mut scratch = [0u8; 4];
+    let encoded_bytes = Document::encode_text(encoding, c.encode_utf8(&mut scratch));
+
+    if !encoded_bytes.is_empty() {
+        encoded_bytes
+    } else {
+        Document::encode_text(encoding, default_str)
+    }
+}
+
 fn try_to_replace_encoded_text(
     operation: &mut Operation, encoding: &Encoding, text_to_replace: &str, replacement: &str, default_str: &str,
 ) -> Result<()> {
@@ -364,24 +479,20 @@ fn try_to_replace_encoded_text(
                 let mut str_collected = String::new();
                 collect_text(&mut str_collected, encoding, arr)?;
                 if str_collected == text_to_replace {
-                    let s_len = str_collected.chars().count();
-                    let r_len = replacement.chars().count();
-                    let mut cur = 0;
+                    // The `Object::String` count in a `TJ` array need not match the decoded
+                    // character count, and kerning entries are interleaved. Least bad option:
+                    // fill the first string slot with the whole replacement, empty the rest,
+                    // and leave the kerning entries in place.
+                    let encoded_replacement = encode(encoding, replacement, default_str);
+                    let mut placed = false;
                     for item in arr.iter_mut() {
                         if let Object::String(bytes, _f) = item {
-                            if cur == s_len - 1 {
-                                let sub = substring(replacement, cur);
-                                let encoded_bytes = encode(encoding, sub, default_str);
-                                *bytes = encoded_bytes;
-                                break;
-                            } else if cur > r_len {
-                                *item = Object::Null;
+                            if placed {
+                                *bytes = Vec::new();
                             } else {
-                                let sub = substr(replacement, cur, 1);
-                                let encoded_bytes = encode(encoding, sub, default_str);
-                                *bytes = encoded_bytes;
+                                bytes.clone_from(&encoded_replacement);
+                                placed = true;
                             }
-                            cur += 1;
                         }
                     }
                 }
@@ -394,14 +505,10 @@ fn try_to_replace_encoded_text(
 }
 
 fn replace_partial_in_operation(
-    operation: &mut Operation,
-    encoding: &Encoding,
-    search_text: &str,
-    replacement_text: &str,
-    default_char: &str,
+    operation: &mut Operation, encoding: &Encoding, search_text: &str, replacement_text: &str, default_char: &str,
 ) -> Result<usize> {
     let mut replacement_count = 0;
-    
+
     for operand in &mut operation.operands {
         match operand {
             Object::String(bytes, _) => {
@@ -414,27 +521,18 @@ fn replace_partial_in_operation(
                 }
             }
             Object::Array(arr) => {
-                replacement_count += replace_partial_in_array(
-                    arr,
-                    encoding,
-                    search_text,
-                    replacement_text,
-                    default_char,
-                )?;
+                replacement_count +=
+                    replace_partial_in_array(arr, encoding, search_text, replacement_text, default_char)?;
             }
             _ => {}
         }
     }
-    
+
     Ok(replacement_count)
 }
 
 fn replace_partial_in_array(
-    arr: &mut [Object],
-    encoding: &Encoding,
-    search_text: &str,
-    replacement_text: &str,
-    default_char: &str,
+    arr: &mut [Object], encoding: &Encoding, search_text: &str, replacement_text: &str, default_char: &str,
 ) -> Result<usize> {
     let mut replacement_count = 0;
 
@@ -449,27 +547,37 @@ fn replace_partial_in_array(
             }
         }
     }
-    
+
     Ok(replacement_count)
 }
 
-fn encode_with_fallback(
-    encoding: &Encoding,
-    text: &str,
-    default_char: &str,
-) -> Vec<u8> {
+fn encode_with_fallback(encoding: &Encoding, text: &str, default_char: &str) -> Vec<u8> {
     let encoded = Document::encode_text(encoding, text);
     if !encoded.is_empty() {
         return encoded;
     }
-    
+
     encode(encoding, text, default_char)
 }
 
-/// Decode CrossReferenceStream
-pub fn decode_xref_stream(mut stream: Stream) -> Result<(Xref, Dictionary)> {
+/// Decode a cross-reference stream, bounding its decompressed content by
+/// [`DEFAULT_MAX_DECOMPRESSED_SIZE`](crate::DEFAULT_MAX_DECOMPRESSED_SIZE).
+pub fn decode_xref_stream(stream: Stream) -> Result<(Xref, Dictionary)> {
+    decode_xref_stream_with_limit(stream, Some(DEFAULT_MAX_DECOMPRESSED_SIZE))
+}
+
+/// Decode a cross-reference stream, rejecting it if its decompressed content
+/// would exceed `max_decompressed_size` bytes. `None` means no limit. Cross-reference
+/// streams are decoded early during loading, so this bounds the memory a `/XRef`
+/// stream can use.
+pub fn decode_xref_stream_with_limit(
+    mut stream: Stream, max_decompressed_size: Option<usize>,
+) -> Result<(Xref, Dictionary)> {
     if stream.is_compressed() {
-        stream.decompress()?;
+        match max_decompressed_size {
+            Some(max) => stream.decompress_with_limit(max)?,
+            None => stream.decompress()?,
+        }
     }
     let mut dict = stream.dict;
     let mut reader = Cursor::new(stream.content);
@@ -488,11 +596,40 @@ pub fn decode_xref_stream(mut stream: Stream) -> Result<(Xref, Dictionary)> {
             .and_then(parse_integer_array)
             .map_err(|_| ParseError::InvalidXref)?;
 
+        // Each width is a byte count for one xref-stream field; 8 covers the full u64/i64 range.
+        // Bound them before sizing a Vec, or a crafted stream requests up to 2^64-1 bytes per field.
+        const MAX_XREF_FIELD_WIDTH: i64 = 8;
         if field_widths.len() < 3
             || field_widths[0].is_negative()
             || field_widths[1].is_negative()
             || field_widths[2].is_negative()
+            || field_widths[0] > MAX_XREF_FIELD_WIDTH
+            || field_widths[1] > MAX_XREF_FIELD_WIDTH
+            || field_widths[2] > MAX_XREF_FIELD_WIDTH
         {
+            return Err(ParseError::InvalidXref.into());
+        }
+
+        // Total bytes one entry consumes. With every width zero the loop below would spin on
+        // attacker-controlled /Index counts forever, so reject it (also avoids a division by zero).
+        let entry_width = (field_widths[0] + field_widths[1] + field_widths[2]) as usize;
+        if entry_width == 0 {
+            return Err(ParseError::InvalidXref.into());
+        }
+
+        let index_entries = section_indice
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .try_fold(0_usize, |total, section| {
+                let count = usize::try_from(section[1]).map_err(|_| ParseError::InvalidXref)?;
+                total.checked_add(count).ok_or(ParseError::InvalidXref)
+            })?;
+        // Validate the total before inserting anything so multiple plausible /Index sections
+        // cannot overrun the body. Records narrower than three bytes are rejected to limit
+        // amplification; lopdf's writer emits /W [1 4 2], so its own output is unaffected.
+        const MIN_ENTRY_WIDTH: usize = 3;
+        if index_entries > reader.get_ref().len() / entry_width.max(MIN_ENTRY_WIDTH) {
             return Err(ParseError::InvalidXref.into());
         }
 
@@ -500,9 +637,10 @@ pub fn decode_xref_stream(mut stream: Stream) -> Result<(Xref, Dictionary)> {
         let mut bytes2 = vec![0_u8; field_widths[1] as usize];
         let mut bytes3 = vec![0_u8; field_widths[2] as usize];
 
-        for i in 0..section_indice.len() / 2 {
-            let start = section_indice[2 * i];
-            let count = section_indice[2 * i + 1];
+        for section in section_indice.as_chunks::<2>().0 {
+            let start = section[0];
+            let count = section[1];
+            let mut skipped = 0usize;
 
             for j in 0..count {
                 let entry_type = if !bytes1.is_empty() {
@@ -510,11 +648,12 @@ pub fn decode_xref_stream(mut stream: Stream) -> Result<(Xref, Dictionary)> {
                 } else {
                     1
                 };
-                match entry_type {
+                let entry = match entry_type {
                     0 => {
                         // free object
                         read_big_endian_integer(&mut reader, bytes2.as_mut_slice())?;
                         read_big_endian_integer(&mut reader, bytes3.as_mut_slice())?;
+                        Some(XrefEntry::Free)
                     }
                     1 => {
                         // normal object
@@ -524,16 +663,35 @@ pub fn decode_xref_stream(mut stream: Stream) -> Result<(Xref, Dictionary)> {
                         } else {
                             0
                         } as u16;
-                        xref.insert((start + j) as u32, XrefEntry::Normal { offset, generation });
+                        Some(XrefEntry::Normal { offset, generation })
                     }
                     2 => {
                         // compressed object
                         let container = read_big_endian_integer(&mut reader, bytes2.as_mut_slice())?;
                         let index = read_big_endian_integer(&mut reader, bytes3.as_mut_slice())? as u16;
-                        xref.insert((start + j) as u32, XrefEntry::Compressed { container, index });
+                        Some(XrefEntry::Compressed { container, index })
                     }
-                    _ => {}
+                    _ => {
+                        // unknown types are null references, but their fields still take up space
+                        read_big_endian_integer(&mut reader, bytes2.as_mut_slice())?;
+                        read_big_endian_integer(&mut reader, bytes3.as_mut_slice())?;
+                        None
+                    }
+                };
+                // `start` is untrusted, as in a cross-reference table: `start + j` can overflow,
+                // and a `start` outside the u32 range would truncate into a valid-looking number.
+                if let Some(entry) = entry {
+                    match start.checked_add(j).and_then(|id| u32::try_from(id).ok()) {
+                        Some(id) => xref.insert(id, entry),
+                        None => skipped += 1,
+                    }
                 }
+            }
+            if skipped > 0 {
+                warn!(
+                    "cross-reference stream section starting at {start} has {skipped} entr{} with an object number outside u32; skipping",
+                    if skipped == 1 { "y" } else { "ies" }
+                );
             }
         }
     }
@@ -568,8 +726,8 @@ mod tests {
     #[cfg(not(feature = "async"))]
     #[test]
     fn load_and_save() {
-        use crate::creator::tests::{create_document, save_document};
         use crate::Document;
+        use crate::creator::tests::{create_document, save_document};
 
         // test load_from() and save_to()
         use std::fs::File;
@@ -621,6 +779,203 @@ mod tests {
         assert_eq!(extracted_text.unwrap(), format!("{text1}\n{text2}\n"));
     }
 
+    /// ISO 32000-1 §9.7.5.2 — the codes of a Type 0 font whose `/Encoding` is a
+    /// predefined Unicode CMap (here `UniJIS-UCS2-H`) are UCS-2 values, so
+    /// the text can be extracted without a `/ToUnicode` CMap.
+    #[test]
+    fn extract_text_decodes_type0_font_with_predefined_unicode_cmap() {
+        use crate::content::Operation;
+        use crate::creator::tests::create_document_with_operations;
+        use crate::{Object, StringFormat};
+
+        let mut doc = create_document_with_operations(vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec!["F1".into(), 12.into()]),
+            Operation::new("Td", vec![100.into(), 700.into()]),
+            Operation::new(
+                "Tj",
+                vec![Object::String(vec![0x65, 0xE5, 0x67, 0x2C], StringFormat::Hexadecimal)],
+            ),
+            Operation::new("ET", vec![]),
+        ]);
+        let font_id = doc
+            .objects
+            .iter()
+            .find(|(_, obj)| obj.as_dict().map(|d| d.has_type(b"Font")).unwrap_or(false))
+            .map(|(id, _)| *id)
+            .expect("font object exists");
+        let font = doc.get_object_mut(font_id).and_then(Object::as_dict_mut).unwrap();
+        font.set("Subtype", "Type0");
+        font.set("BaseFont", "KozMinPr6N-Regular");
+        font.set("Encoding", "UniJIS-UCS2-H");
+
+        let text = doc.extract_text(&[1]).unwrap();
+        assert_eq!(text.trim(), "日本");
+    }
+
+    const BOMB_MIB: usize = 1024 * 1024;
+
+    /// A FlateDecode-compressed stream that inflates to `target` zero-bytes, built
+    /// by streaming zeros through the compressor so the test process never holds
+    /// `target` bytes at once.
+    fn flate_bomb(target: usize) -> Vec<u8> {
+        use flate2::Compression;
+        use flate2::write::ZlibEncoder;
+        use std::io::Write;
+
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+        let zeros = [0u8; 64 * 1024];
+        let mut remaining = target;
+        while remaining > 0 {
+            let n = remaining.min(zeros.len());
+            encoder.write_all(&zeros[..n]).unwrap();
+            remaining -= n;
+        }
+        encoder.finish().unwrap()
+    }
+
+    /// A `create_document_with_texts` document whose first page's content stream
+    /// has been swapped for a FlateDecode bomb that inflates to `target` bytes.
+    fn doc_with_page_content_bomb(target: usize) -> crate::Document {
+        use crate::{Dictionary, Object, Stream};
+
+        let mut doc = create_document_with_texts(&["Hello"]);
+        let page_id = *doc.get_pages().get(&1).expect("page 1 exists");
+        let content_id = doc.get_page_contents(page_id)[0];
+        let mut dict = Dictionary::new();
+        dict.set("Filter", "FlateDecode");
+        doc.objects
+            .insert(content_id, Object::Stream(Stream::new(dict, flate_bomb(target))));
+        doc
+    }
+
+    /// A `create_document_with_texts` document whose font carries a `/ToUnicode`
+    /// CMap that is a FlateDecode bomb. Font encodings are resolved (and thus this
+    /// stream is decoded) during text extraction, *before* the page content — so
+    /// this exercises a decompression vector distinct from page content.
+    fn doc_with_tounicode_font_bomb(target: usize) -> crate::Document {
+        use crate::{Dictionary, Object, Stream};
+
+        let mut doc = create_document_with_texts(&["Hello"]);
+        let font_id = doc
+            .objects
+            .iter()
+            .find(|(_, obj)| obj.as_dict().map(|d| d.has_type(b"Font")).unwrap_or(false))
+            .map(|(id, _)| *id)
+            .expect("font object exists");
+
+        let mut tounicode_dict = Dictionary::new();
+        tounicode_dict.set("Filter", "FlateDecode");
+        let tounicode_id = doc.add_object(Object::Stream(Stream::new(tounicode_dict, flate_bomb(target))));
+
+        let font = doc.get_object_mut(font_id).and_then(Object::as_dict_mut).unwrap();
+        font.set("ToUnicode", Object::Reference(tounicode_id));
+        doc
+    }
+
+    use crate::creator::tests::create_document_with_texts;
+
+    /// Under a generous limit, `extract_text_with_limit` returns exactly the same
+    /// text as `extract_text`.
+    #[test]
+    fn extract_text_with_limit_matches_unbounded_under_limit() {
+        use crate::creator::tests::create_document_with_texts;
+
+        let text1 = "Hello world!";
+        let text2 = "Ferris is the best!";
+        let doc = create_document_with_texts(&[text1, text2]);
+
+        let bounded = doc.extract_text_with_limit(&[1, 2], BOMB_MIB).unwrap();
+        let unbounded = doc.extract_text(&[1, 2]).unwrap();
+        assert_eq!(bounded, unbounded);
+    }
+
+    /// A page-content decompression bomb is rejected end-to-end by
+    /// `extract_text_with_limit` instead of inflating without bound.
+    #[test]
+    fn extract_text_with_limit_rejects_page_content_bomb() {
+        use crate::{DecompressError, Error};
+
+        let doc = doc_with_page_content_bomb(32 * BOMB_MIB);
+
+        match doc.extract_text_with_limit(&[1], 4 * BOMB_MIB).map(|s| s.len()) {
+            Err(Error::Decompress(DecompressError::MemoryLimitExceeded { limit })) => {
+                assert_eq!(limit, 4 * BOMB_MIB);
+            }
+            other => panic!("expected MemoryLimitExceeded, got {other:?}"),
+        }
+    }
+
+    /// The chunked variant surfaces the same bomb as an `Err` chunk rather than
+    /// panicking or silently truncating.
+    #[test]
+    fn extract_text_chunks_with_limit_surfaces_limit_error() {
+        use crate::{DecompressError, Error};
+
+        let doc = doc_with_page_content_bomb(32 * BOMB_MIB);
+        let chunks = doc.extract_text_chunks_with_limit(&[1], 4 * BOMB_MIB);
+
+        assert!(
+            chunks.iter().any(|chunk| matches!(
+                chunk,
+                Err(Error::Decompress(DecompressError::MemoryLimitExceeded { .. }))
+            )),
+            "expected a MemoryLimitExceeded error chunk"
+        );
+    }
+
+    /// A bomb reached through a font's `/ToUnicode` CMap (decoded during encoding
+    /// resolution, before page content) is also bounded by `extract_text_with_limit`
+    /// — otherwise the "safe for untrusted input" guarantee has a hole.
+    #[test]
+    fn extract_text_with_limit_rejects_tounicode_font_bomb() {
+        use crate::{DecompressError, Error};
+
+        let doc = doc_with_tounicode_font_bomb(32 * BOMB_MIB);
+
+        match doc.extract_text_with_limit(&[1], 4 * BOMB_MIB).map(|s| s.len()) {
+            Err(Error::Decompress(DecompressError::MemoryLimitExceeded { limit })) => {
+                assert_eq!(limit, 4 * BOMB_MIB);
+            }
+            other => panic!("expected MemoryLimitExceeded from ToUnicode font bomb, got {other:?}"),
+        }
+    }
+
+    /// `extract_text` bounds page content by `DEFAULT_MAX_DECOMPRESSED_SIZE` without
+    /// the caller opting in, so a bomb just over the default is rejected.
+    #[test]
+    fn extract_text_rejects_page_content_bomb_by_default() {
+        use crate::{DEFAULT_MAX_DECOMPRESSED_SIZE, DecompressError, Error};
+
+        let doc = doc_with_page_content_bomb(DEFAULT_MAX_DECOMPRESSED_SIZE + BOMB_MIB);
+
+        match doc.extract_text(&[1]).map(|s| s.len()) {
+            Err(Error::Decompress(DecompressError::MemoryLimitExceeded { limit })) => {
+                assert_eq!(limit, DEFAULT_MAX_DECOMPRESSED_SIZE);
+            }
+            other => panic!("expected MemoryLimitExceeded at the default limit, got {other:?}"),
+        }
+    }
+
+    /// `extract_text_chunks` applies the same default bound and reports it as an
+    /// `Err` chunk.
+    #[test]
+    fn extract_text_chunks_rejects_page_content_bomb_by_default() {
+        use crate::{DEFAULT_MAX_DECOMPRESSED_SIZE, DecompressError, Error};
+
+        let doc = doc_with_page_content_bomb(DEFAULT_MAX_DECOMPRESSED_SIZE + BOMB_MIB);
+        let chunks = doc.extract_text_chunks(&[1]);
+
+        assert!(
+            chunks.iter().any(|chunk| matches!(
+                chunk,
+                Err(Error::Decompress(DecompressError::MemoryLimitExceeded { limit }))
+                    if *limit == DEFAULT_MAX_DECOMPRESSED_SIZE
+            )),
+            "expected a MemoryLimitExceeded error chunk at the default limit"
+        );
+    }
+
     #[test]
     fn test_replace_partial_text() {
         use crate::creator::tests::create_document_with_texts;
@@ -628,8 +983,307 @@ mod tests {
         let mut doc = create_document_with_texts(&["Hello World! Hello Universe!"]);
         let replacements = doc.replace_partial_text(1, "Hello", "Hi", None).unwrap();
         assert_eq!(replacements, 2); // Should replace both occurrences
-        
+
         let extracted_text = doc.extract_text(&[1]).unwrap();
         assert!(extracted_text.contains("Hi World! Hi Universe!"));
+    }
+
+    /// PDF 1.7 / ISO 32000-1 §9.4.3 — `'` is equivalent to `T* Tj`:
+    /// move to the next line and show a string. extract_text should
+    /// recover the string operand and emit a line break before it.
+    #[test]
+    fn extract_text_handles_apostrophe_show_text_op() {
+        use crate::Object;
+        use crate::content::Operation;
+        use crate::creator::tests::create_document_with_operations;
+
+        let doc = create_document_with_operations(vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec!["F1".into(), 12.into()]),
+            Operation::new("Td", vec![100.into(), 700.into()]),
+            Operation::new("Tj", vec![Object::string_literal("first")]),
+            Operation::new("'", vec![Object::string_literal("second")]),
+            Operation::new("'", vec![Object::string_literal("third")]),
+            Operation::new("ET", vec![]),
+        ]);
+
+        let text = doc.extract_text(&[1]).unwrap();
+        assert!(text.contains("first"), "Tj string lost: {text:?}");
+        assert!(text.contains("second"), "first ' string lost: {text:?}");
+        assert!(text.contains("third"), "second ' string lost: {text:?}");
+    }
+
+    /// PDF 1.7 / ISO 32000-1 §9.4.3 — `"` is equivalent to
+    /// `aw Tw ac Tc T* Tj` with operands `[aw, ac, string]`. extract_text
+    /// should recover operand index 2 (the string); operands 0 and 1 set
+    /// rendering spacing and don't affect the extracted character sequence.
+    #[test]
+    fn extract_text_handles_quote_show_text_op() {
+        use crate::Object;
+        use crate::content::Operation;
+        use crate::creator::tests::create_document_with_operations;
+
+        let doc = create_document_with_operations(vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec!["F1".into(), 12.into()]),
+            Operation::new("Td", vec![100.into(), 700.into()]),
+            Operation::new("\"", vec![0.into(), 0.into(), Object::string_literal("from-quote-op")]),
+            Operation::new("ET", vec![]),
+        ]);
+
+        let text = doc.extract_text(&[1]).unwrap();
+        assert!(text.contains("from-quote-op"), "\" string operand lost: {text:?}");
+    }
+
+    /// PDF 1.7 / ISO 32000-1 §9.4.2 — `T*` moves to the start of the
+    /// next line. For text extraction we approximate as `\n`, so a
+    /// `Tj T* Tj` sequence should produce two strings separated by a
+    /// newline rather than running together.
+    #[test]
+    fn extract_text_preserves_line_breaks_for_t_star() {
+        use crate::Object;
+        use crate::content::Operation;
+        use crate::creator::tests::create_document_with_operations;
+
+        let doc = create_document_with_operations(vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec!["F1".into(), 12.into()]),
+            Operation::new("Td", vec![100.into(), 700.into()]),
+            Operation::new("Tj", vec![Object::string_literal("line-one")]),
+            Operation::new("T*", vec![]),
+            Operation::new("Tj", vec![Object::string_literal("line-two")]),
+            Operation::new("ET", vec![]),
+        ]);
+
+        let text = doc.extract_text(&[1]).unwrap();
+        let one = text.find("line-one").expect("line-one missing");
+        let two = text.find("line-two").expect("line-two missing");
+        assert!(one < two, "order wrong: {text:?}");
+        let between = &text[one + "line-one".len()..two];
+        assert!(
+            between.contains('\n'),
+            "T* did not insert a line break between Tj strings: between={between:?}"
+        );
+    }
+
+    /// A ToUnicode CMap with one codespace range and the given `bfchar` lines.
+    fn to_unicode_cmap(codespace: &str, bfchar: &[&str]) -> Vec<u8> {
+        format!(
+            "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+             /CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n\
+             1 begincodespacerange\n{codespace}\nendcodespacerange\n\
+             {} beginbfchar\n{}\nendbfchar\n\
+             endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n",
+            bfchar.len(),
+            bfchar.join("\n")
+        )
+        .into_bytes()
+    }
+
+    /// A one-page document that shows `shown` with a TrueType font whose `/Encoding` is
+    /// `/WinAnsiEncoding` and whose `/ToUnicode` stream (if any) has the given content.
+    fn doc_with_simple_font(shown: &[u8], to_unicode: Option<Vec<u8>>) -> crate::Document {
+        use crate::content::Operation;
+        use crate::creator::tests::create_document_with_operations;
+        use crate::{Dictionary, Object, Stream};
+
+        let mut doc = create_document_with_operations(vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec!["F1".into(), 12.into()]),
+            Operation::new("Td", vec![100.into(), 700.into()]),
+            Operation::new("Tj", vec![Object::string_literal(shown)]),
+            Operation::new("ET", vec![]),
+        ]);
+        let font_id = doc
+            .objects
+            .iter()
+            .find(|(_, obj)| obj.as_dict().map(|d| d.has_type(b"Font")).unwrap_or(false))
+            .map(|(id, _)| *id)
+            .expect("font object exists");
+        let to_unicode_id = to_unicode.map(|content| doc.add_object(Stream::new(Dictionary::new(), content)));
+        let font = doc.get_object_mut(font_id).and_then(Object::as_dict_mut).unwrap();
+        font.set("Subtype", "TrueType");
+        font.set("BaseFont", "Arial");
+        font.set("Encoding", "WinAnsiEncoding");
+        if let Some(id) = to_unicode_id {
+            font.set("ToUnicode", id);
+        }
+        doc
+    }
+
+    /// ISO 32000-1 §9.10.2 — `/ToUnicode` is the first method for mapping a code to
+    /// Unicode, so it wins over `/Encoding`. A code the CMap leaves out still comes
+    /// from `/Encoding`.
+    #[test]
+    fn extract_text_prefers_tounicode_over_encoding() {
+        let cmap = to_unicode_cmap("<00> <FF>", &["<41> <3042>"]);
+        let doc = doc_with_simple_font(b"AB", Some(cmap));
+
+        assert_eq!(doc.extract_text(&[1]).unwrap().trim(), "\u{3042}B");
+    }
+
+    /// A simple font's codes are one byte each, even when its ToUnicode CMap is written
+    /// with a two-byte codespace and two-byte keys, as many producers do.
+    #[test]
+    fn extract_text_reads_simple_font_tounicode_with_two_byte_codespace() {
+        let cmap = to_unicode_cmap("<0000> <FFFF>", &["<0041> <0391>", "<42> <0392>"]);
+        let doc = doc_with_simple_font(b"AB", Some(cmap));
+
+        assert_eq!(doc.extract_text(&[1]).unwrap().trim(), "\u{0391}\u{0392}");
+    }
+
+    /// A ToUnicode CMap that cannot be parsed falls back to `/Encoding`, not to
+    /// StandardEncoding (where 0xE9 would be "Ø").
+    #[test]
+    fn extract_text_falls_back_to_encoding_when_tounicode_is_unparsable() {
+        let broken = b"1 beginbfrange\n<05> <01> <0041>\nendbfrange\n".to_vec();
+        assert!(crate::encodings::cmap::ToUnicodeCMap::parse(broken.clone()).is_err());
+        let doc = doc_with_simple_font(b"caf\xE9", Some(broken));
+
+        assert_eq!(doc.extract_text(&[1]).unwrap().trim(), "caf\u{e9}");
+    }
+
+    /// Text replaced in a simple font that has a ToUnicode CMap is written back as
+    /// one-byte codes, including for characters that only `/Encoding` maps.
+    #[test]
+    fn replace_text_writes_one_byte_codes_for_simple_font_with_tounicode() {
+        let cmap = to_unicode_cmap("<0000> <FFFF>", &["<0041> <3042>"]);
+        let mut doc = doc_with_simple_font(b"AB", Some(cmap));
+
+        doc.replace_text(1, "\u{3042}B", "B\u{3042}", None).unwrap();
+
+        assert_eq!(doc.extract_text(&[1]).unwrap().trim(), "B\u{3042}");
+        let page_id = doc.page_iter().next().unwrap();
+        let content = doc.get_and_decode_page_content(page_id).unwrap();
+        let shown = content.operations.iter().find(|op| op.operator == "Tj").unwrap();
+        assert_eq!(shown.operands[0].as_str().unwrap(), b"BA");
+    }
+
+    /// A decompression bomb in `/ToUnicode` still surfaces when the font also has
+    /// `/Encoding`, now that `/ToUnicode` is read first.
+    #[test]
+    fn extract_text_with_limit_rejects_tounicode_bomb_in_font_with_encoding() {
+        use crate::{DecompressError, Error, Object};
+
+        let mut doc = doc_with_tounicode_font_bomb(32 * BOMB_MIB);
+        let font_id = doc
+            .objects
+            .iter()
+            .find(|(_, obj)| obj.as_dict().map(|d| d.has_type(b"Font")).unwrap_or(false))
+            .map(|(id, _)| *id)
+            .expect("font object exists");
+        let font = doc.get_object_mut(font_id).and_then(Object::as_dict_mut).unwrap();
+        font.set("Encoding", "WinAnsiEncoding");
+
+        match doc.extract_text_with_limit(&[1], 4 * BOMB_MIB).map(|s| s.len()) {
+            Err(Error::Decompress(DecompressError::MemoryLimitExceeded { limit })) => {
+                assert_eq!(limit, 4 * BOMB_MIB);
+            }
+            other => panic!("expected MemoryLimitExceeded from ToUnicode font bomb, got {other:?}"),
+        }
+    }
+
+    /// A one-page document that shows the two-byte codes `<0001><0002>` with a Type 0
+    /// font whose `/Encoding` is made by `encoding` and whose ToUnicode CMap maps codes
+    /// 1, 2 and 3 to "한", "글" and "A".
+    fn doc_with_type0_font(encoding: &dyn Fn(&mut crate::Document) -> crate::Object) -> crate::Document {
+        use crate::content::Operation;
+        use crate::creator::tests::create_document_with_operations;
+        use crate::{Dictionary, Object, Stream, StringFormat};
+
+        let mut doc = create_document_with_operations(vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec!["F1".into(), 12.into()]),
+            Operation::new("Td", vec![100.into(), 700.into()]),
+            Operation::new(
+                "Tj",
+                vec![Object::String(vec![0x00, 0x01, 0x00, 0x02], StringFormat::Hexadecimal)],
+            ),
+            Operation::new("ET", vec![]),
+        ]);
+        let font_id = doc
+            .objects
+            .iter()
+            .find(|(_, obj)| obj.as_dict().map(|d| d.has_type(b"Font")).unwrap_or(false))
+            .map(|(id, _)| *id)
+            .expect("font object exists");
+        let cmap = to_unicode_cmap("<0000> <FFFF>", &["<0001> <D55C>", "<0002> <AE00>", "<0003> <0041>"]);
+        let to_unicode_id = doc.add_object(Stream::new(Dictionary::new(), cmap));
+        let encoding = encoding(&mut doc);
+        let font = doc.get_object_mut(font_id).and_then(Object::as_dict_mut).unwrap();
+        font.set("Subtype", "Type0");
+        font.set("BaseFont", "NotoSansCJK-Regular");
+        font.set("Encoding", encoding);
+        font.set("ToUnicode", to_unicode_id);
+        doc
+    }
+
+    /// The bytes of the first `Tj` string on page 1.
+    fn shown_bytes(doc: &crate::Document) -> Vec<u8> {
+        let page_id = doc.page_iter().next().unwrap();
+        let content = doc.get_and_decode_page_content(page_id).unwrap();
+        let shown = content.operations.iter().find(|op| op.operator == "Tj").unwrap();
+        shown.operands[0].as_str().unwrap().to_vec()
+    }
+
+    /// Text replaced in a Type 0 font is written as the two-byte codes of its ToUnicode
+    /// CMap, without a byte order mark, and reads back as the replacement.
+    fn assert_type0_replacement_uses_tounicode_codes(encoding: &dyn Fn(&mut crate::Document) -> crate::Object) {
+        let mut doc = doc_with_type0_font(encoding);
+        assert_eq!(doc.extract_text(&[1]).unwrap().trim(), "한글");
+
+        doc.replace_text(1, "한글", "글A한", None).unwrap();
+        assert_eq!(shown_bytes(&doc), [0x00, 0x02, 0x00, 0x03, 0x00, 0x01]);
+        assert_eq!(doc.extract_text(&[1]).unwrap().trim(), "글A한");
+
+        let mut doc = doc_with_type0_font(encoding);
+        assert_eq!(doc.replace_partial_text(1, "한", "A글", None).unwrap(), 1);
+        assert_eq!(shown_bytes(&doc), [0x00, 0x03, 0x00, 0x02, 0x00, 0x02]);
+        assert_eq!(doc.extract_text(&[1]).unwrap().trim(), "A글글");
+    }
+
+    #[test]
+    fn replace_text_writes_tounicode_codes_for_type0_font_with_predefined_cmap() {
+        for name in ["UniKS-UCS2-H", "UniGB-UCS2-H"] {
+            assert_type0_replacement_uses_tounicode_codes(&|_| crate::Object::Name(name.into()));
+        }
+    }
+
+    #[test]
+    fn replace_text_writes_tounicode_codes_for_type0_font_with_embedded_cmap() {
+        use crate::{Object, Stream};
+
+        let cmap = b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+            /CMapName /Custom-H def\n/CMapType 1 def\n\
+            1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n\
+            1 begincidrange\n<0000> <FFFF> 0\nendcidrange\n\
+            endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+        assert_type0_replacement_uses_tounicode_codes(&|doc| {
+            let stream = Stream::new(
+                dictionary! { "Type" => "CMap", "CMapName" => "Custom-H" },
+                cmap.to_vec(),
+            );
+            Object::Reference(doc.add_object(stream))
+        });
+    }
+}
+
+#[cfg(test)]
+mod encode_equivalence_tests {
+    use super::encode;
+    use crate::encodings::Encoding;
+
+    /// The single-character path must encode one character exactly as the
+    /// whole-string path did, and the empty string must keep its fallback.
+    #[test]
+    fn encode_handles_empty_single_and_multi_character() {
+        let encoding = Encoding::SimpleEncoding(b"WinAnsiEncoding");
+
+        assert_eq!(encode(&encoding, "A", "?"), vec![b'A']);
+        assert_eq!(encode(&encoding, "AB", "?"), vec![b'A', b'B']);
+        // An unmappable character falls back per character.
+        assert_eq!(encode(&encoding, "A\u{1F600}B", "?"), vec![b'A', b'?', b'B']);
+        // The empty string yields no bytes of its own.
+        assert_eq!(encode(&encoding, "", "?"), vec![b'?']);
     }
 }

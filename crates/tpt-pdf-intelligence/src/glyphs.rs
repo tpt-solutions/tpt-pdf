@@ -334,7 +334,7 @@ fn dict_of<'a>(doc: &'a lopdf::Document, obj: &'a Object) -> Option<&'a Dictiona
 fn number(obj: &Object) -> Option<f64> {
     match obj {
         Object::Integer(i) => Some(*i as f64),
-        Object::Real(r) => Some(f64::from(*r)),
+        Object::Real(r) => Some(*r),
         _ => None,
     }
 }

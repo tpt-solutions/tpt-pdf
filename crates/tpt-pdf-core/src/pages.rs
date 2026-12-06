@@ -305,8 +305,8 @@ pub fn insert_blank_page(doc: &mut PdfDocument, size: PageSize) -> PdfResult<usi
         Object::Array(vec![
             Object::Real(0.0),
             Object::Real(0.0),
-            Object::Real(w as f32),
-            Object::Real(h as f32),
+            Object::Real(w),
+            Object::Real(h),
         ]),
     );
     let empty_content_id = inner.add_object(Object::Stream(lopdf::Stream::new(

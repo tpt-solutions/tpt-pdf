@@ -205,7 +205,7 @@ fn rect_from_array(arr: &[lopdf::Object]) -> Option<[f64; 4]> {
     let mut out = [0.0f64; 4];
     for (i, o) in arr.iter().enumerate() {
         out[i] = match o {
-            lopdf::Object::Real(r) => f64::from(*r),
+            lopdf::Object::Real(r) => *r,
             lopdf::Object::Integer(n) => *n as f64,
             _ => return None,
         };

@@ -303,7 +303,9 @@ mod tests {
         let bytes = build_with_flate_stream();
         let mut doc = PdfDocument::load(&bytes).unwrap();
         let report = strip_unused_objects(&mut doc).unwrap();
-        assert_eq!(report.objects_removed, 1);
+        // lopdf 0.42 keeps the cross-reference stream in memory as an object,
+        // so it is unreferenced too: the orphan plus the stale XRef stream.
+        assert_eq!(report.objects_removed, 2);
         assert!(report.objects_removed_bytes > 0);
         let mut buf = Vec::new();
         doc.save(&mut buf).unwrap();

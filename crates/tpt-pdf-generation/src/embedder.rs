@@ -134,7 +134,7 @@ impl FontEmbedder {
                 Object::Integer(scale(bbox.y_max as f64)),
             ]),
         );
-        descriptor.set("ItalicAngle", Object::Real(full.italic_angle()));
+        descriptor.set("ItalicAngle", Object::Real(f64::from(full.italic_angle())));
         descriptor.set("Ascent", Object::Integer(scale(full.ascender() as f64)));
         descriptor.set("Descent", Object::Integer(scale(full.descender() as f64)));
         descriptor.set("CapHeight", Object::Integer(scale(cap_height as f64)));
@@ -232,7 +232,7 @@ impl FontEmbedder {
         );
         descriptor.set(
             "ItalicAngle",
-            Object::Real(prog.italic_angle.unwrap_or(0.0) as f32),
+            Object::Real(prog.italic_angle.unwrap_or(0.0) as f64),
         );
         descriptor.set("Ascent", Object::Integer(bbox[3]));
         descriptor.set("Descent", Object::Integer(bbox[1]));

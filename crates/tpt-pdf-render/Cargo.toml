@@ -15,7 +15,7 @@ categories = ["rendering", "rendering::data-formats", "multimedia::images", "gra
 [dependencies]
 tpt-pdf-core = { path = "../tpt-pdf-core", version = "0.1.0" }
 tpt-pdf-intelligence = { path = "../tpt-pdf-intelligence", version = "0.1.0" }
-lopdf = { version = "0.38", default-features = false, features = ["rayon", "jiff"] }
+lopdf = { version = "0.48", default-features = false, features = ["rayon", "jiff"] }
 tiny-skia = "0.11"
 image = { version = "0.24", default-features = false, features = ["jpeg", "png"] }
 ttf-parser = "0.25"

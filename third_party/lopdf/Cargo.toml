@@ -11,14 +11,21 @@
 
 [package]
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 name = "lopdf"
-version = "0.38.0"
+version = "0.48.0"
 authors = [
     "Junfeng Liu <china.liujunfeng@gmail.com>",
     "Emulator <emulator@hotmail.it>",
 ]
 build = false
+exclude = [
+    "/benches",
+    "/assets",
+    "/.chglog",
+    "/.vscode",
+    "/.github",
+]
 autolib = false
 autobins = false
 autoexamples = false
@@ -47,13 +54,16 @@ async = [
     "tokio/macros",
 ]
 chrono = ["dep:chrono"]
-default = [
+chrono-clock = [
     "chrono",
-    "jiff",
+    "chrono/clock",
+]
+default = [
+    "chrono-clock",
     "rayon",
-    "time",
 ]
 embed_image = ["image"]
+font_embedding = ["dep:skrifa"]
 jiff = ["dep:jiff"]
 serde = ["dep:serde"]
 time = ["dep:time"]
@@ -116,8 +126,16 @@ name = "debug_save_with_objstreams"
 path = "examples/debug_save_with_objstreams.rs"
 
 [[example]]
+name = "decompression_bomb"
+path = "examples/decompression_bomb.rs"
+
+[[example]]
 name = "decrypt"
 path = "examples/decrypt.rs"
+
+[[example]]
+name = "delete_outlines"
+path = "examples/delete_outlines.rs"
 
 [[example]]
 name = "encrypt"
@@ -152,7 +170,6 @@ path = "examples/object_streams.rs"
 [[example]]
 name = "print_annotations"
 path = "examples/print_annotations.rs"
-required-features = ["default"]
 
 [[example]]
 name = "replace_partial_text"
@@ -177,6 +194,10 @@ path = "examples/test_direct_objstream.rs"
 [[example]]
 name = "test_filter_roundtrip"
 path = "examples/test_filter_roundtrip.rs"
+
+[[example]]
+name = "test_metadata"
+path = "examples/test_metadata.rs"
 
 [[example]]
 name = "test_object_stream_creation"
@@ -211,28 +232,88 @@ name = "verify_trailer_compression_fix"
 path = "examples/verify_trailer_compression_fix.rs"
 
 [[test]]
+name = "abbreviated_filters"
+path = "tests/abbreviated_filters.rs"
+
+[[test]]
 name = "annotation"
 path = "tests/annotation.rs"
+
+[[test]]
+name = "brotli_decode"
+path = "tests/brotli_decode.rs"
 
 [[test]]
 name = "catalog_compression_integration_test"
 path = "tests/catalog_compression_integration_test.rs"
 
 [[test]]
+name = "datetime"
+path = "tests/datetime.rs"
+
+[[test]]
+name = "decompression_bomb"
+path = "tests/decompression_bomb.rs"
+
+[[test]]
 name = "decryption"
 path = "tests/decryption.rs"
+
+[[test]]
+name = "delete_objects"
+path = "tests/delete_objects.rs"
+
+[[test]]
+name = "encrypted_object_stream_test"
+path = "tests/encrypted_object_stream_test.rs"
+
+[[test]]
+name = "extract_test"
+path = "tests/extract_test.rs"
+
+[[test]]
+name = "filter_layers"
+path = "tests/filter_layers.rs"
 
 [[test]]
 name = "font_test"
 path = "tests/font_test.rs"
 
 [[test]]
+name = "identity_filters"
+path = "tests/identity_filters.rs"
+
+[[test]]
 name = "incremental_document"
 path = "tests/incremental_document.rs"
 
 [[test]]
+name = "issue_603_608_repro"
+path = "tests/issue_603_608_repro.rs"
+
+[[test]]
+name = "linearization"
+path = "tests/linearization.rs"
+
+[[test]]
+name = "linearized_objstm_test"
+path = "tests/linearized_objstm_test.rs"
+
+[[test]]
+name = "load_options_test"
+path = "tests/load_options_test.rs"
+
+[[test]]
+name = "metadata_test"
+path = "tests/metadata_test.rs"
+
+[[test]]
 name = "modify"
 path = "tests/modify.rs"
+
+[[test]]
+name = "object_id_overflow"
+path = "tests/object_id_overflow.rs"
 
 [[test]]
 name = "object_stream_comprehensive_test"
@@ -243,20 +324,96 @@ name = "object_stream_edge_cases_test"
 path = "tests/object_stream_edge_cases_test.rs"
 
 [[test]]
+name = "object_stream_indirect_lengths"
+path = "tests/object_stream_indirect_lengths.rs"
+
+[[test]]
+name = "object_stream_length_cycle"
+path = "tests/object_stream_length_cycle.rs"
+
+[[test]]
+name = "object_stream_limits"
+path = "tests/object_stream_limits.rs"
+
+[[test]]
 name = "object_stream_methods_test"
 path = "tests/object_stream_methods_test.rs"
 
 [[test]]
-name = "object_stream_performance_test"
-path = "tests/object_stream_performance_test.rs"
+name = "object_stream_save_config"
+path = "tests/object_stream_save_config.rs"
+
+[[test]]
+name = "page_content"
+path = "tests/page_content.rs"
+
+[[test]]
+name = "page_images"
+path = "tests/page_images.rs"
+
+[[test]]
+name = "page_resources"
+path = "tests/page_resources.rs"
+
+[[test]]
+name = "page_tree_broken_kid"
+path = "tests/page_tree_broken_kid.rs"
+
+[[test]]
+name = "page_tree_rebuild"
+path = "tests/page_tree_rebuild.rs"
+
+[[test]]
+name = "page_tree_rebuild_encrypted"
+path = "tests/page_tree_rebuild_encrypted.rs"
+
+[[test]]
+name = "predictor_buffers"
+path = "tests/predictor_buffers.rs"
+
+[[test]]
+name = "real_point"
+path = "tests/real_point.rs"
+
+[[test]]
+name = "real_precision"
+path = "tests/real_precision.rs"
+
+[[test]]
+name = "renumber_bookmarks"
+path = "tests/renumber_bookmarks.rs"
+
+[[test]]
+name = "repeated_xref_offset"
+path = "tests/repeated_xref_offset.rs"
+
+[[test]]
+name = "save_ascii_pretty"
+path = "tests/save_ascii_pretty.rs"
+
+[[test]]
+name = "save_keeps_document_state"
+path = "tests/save_keeps_document_state.rs"
+
+[[test]]
+name = "save_options_xref_streams_test"
+path = "tests/save_options_xref_streams_test.rs"
 
 [[test]]
 name = "simple_object_stream_test"
 path = "tests/simple_object_stream_test.rs"
 
 [[test]]
+name = "stream_length_recovery"
+path = "tests/stream_length_recovery.rs"
+
+[[test]]
 name = "trailer_reference_compression_test"
 path = "tests/trailer_reference_compression_test.rs"
+
+[[test]]
+name = "traverse_objects"
+path = "tests/traverse_objects.rs"
 
 [[test]]
 name = "unicode"
@@ -266,50 +423,58 @@ path = "tests/unicode.rs"
 name = "utils"
 path = "tests/utils.rs"
 
-[[bench]]
-name = "datetime"
-path = "benches/datetime.rs"
+[[test]]
+name = "writer_object"
+path = "tests/writer_object.rs"
 
-[[bench]]
-name = "parse"
-path = "benches/parse.rs"
+[[test]]
+name = "xref_reconstruction"
+path = "tests/xref_reconstruction.rs"
+
+[[test]]
+name = "xref_stream_bounds"
+path = "tests/xref_stream_bounds.rs"
+
+[[test]]
+name = "xref_version"
+path = "tests/xref_version.rs"
 
 [dependencies.aes]
-version = "0.8.4"
+version = "0.9"
 
 [dependencies.bitflags]
-version = "2.8.0"
+version = "2.13"
+
+[dependencies.brotli-decompressor]
+version = "5.0"
 
 [dependencies.cbc]
-version = "0.1.2"
+version = "0.2"
 
 [dependencies.chrono]
 version = "0.4"
-features = [
-    "std",
-    "clock",
-]
+features = ["std"]
 optional = true
 default-features = false
 
 [dependencies.ecb]
-version = "0.1.2"
+version = "0.2"
 
 [dependencies.encoding_rs]
-version = "0.8.32"
+version = "0.8"
 
 [dependencies.flate2]
-version = "1.0"
+version = "1.1"
 
 [dependencies.getrandom]
-version = "0.3"
+version = "0.4"
 
 [dependencies.image]
 version = "0.25"
 optional = true
 
 [dependencies.indexmap]
-version = "2.2.3"
+version = "2.14"
 
 [dependencies.itoa]
 version = "1.0"
@@ -322,22 +487,16 @@ optional = true
 version = "0.4"
 
 [dependencies.md-5]
-version = "0.10"
+version = "0.11"
 
 [dependencies.nom]
 version = "8.0"
 
-[dependencies.nom_locate]
-version = "5.0"
-
-[dependencies.rand]
-version = "0.9"
-
 [dependencies.rangemap]
-version = "1.5"
+version = "1.7"
 
 [dependencies.rayon]
-version = "1.6"
+version = "1.12"
 optional = true
 
 [dependencies.serde]
@@ -346,13 +505,17 @@ features = ["derive"]
 optional = true
 
 [dependencies.sha2]
-version = "0.10.8"
+version = "0.11"
+
+[dependencies.skrifa]
+version = "0.45.1"
+optional = true
 
 [dependencies.stringprep]
 version = "0.1.5"
 
 [dependencies.thiserror]
-version = "2.0.3"
+version = "2.0"
 
 [dependencies.time]
 version = "0.3"
@@ -370,30 +533,33 @@ features = [
 ]
 optional = true
 
-[dependencies.ttf-parser]
-version = "0.25.1"
-
 [dependencies.weezl]
-version = "0.1"
+version = "0.2"
 
 [dev-dependencies.clap]
-version = "4.0"
+version = "4.6"
 features = ["derive"]
 
 [dev-dependencies.env_logger]
 version = "0.11"
 
+[dev-dependencies.flate2]
+version = "1.1"
+
+[dev-dependencies.rand]
+version = "0.10"
+
 [dev-dependencies.serde_json]
 version = "1.0"
 
 [dev-dependencies.shellexpand]
-version = "3.0"
+version = "3.1"
 
 [dev-dependencies.tempfile]
-version = "3.3"
-
-[dev-dependencies.ttf-parser]
-version = "0.25.1"
+version = "3.27"
 
 [dev-dependencies.wasm-bindgen-test]
-version = "0.2"
+version = "0.3"
+
+[target.'cfg(not(target_family="wasm"))'.dev-dependencies.criterion]
+version = "0.8"

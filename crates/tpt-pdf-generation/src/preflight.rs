@@ -372,7 +372,7 @@ fn check_images(
 fn num(dict: &Dictionary, key: &[u8]) -> Option<f64> {
     match dict.get(key) {
         Ok(Object::Integer(n)) => Some(*n as f64),
-        Ok(Object::Real(n)) => Some(*n as f64),
+        Ok(Object::Real(n)) => Some(*n),
         _ => None,
     }
 }
@@ -384,7 +384,7 @@ fn media_box(page: &Dictionary) -> (f64, f64) {
             for (i, obj) in arr.iter().take(4).enumerate() {
                 dims[i] = match obj {
                     Object::Integer(n) => *n as f64,
-                    Object::Real(r) => *r as f64,
+                    Object::Real(r) => *r,
                     _ => 0.0,
                 };
             }

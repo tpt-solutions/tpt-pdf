@@ -177,7 +177,7 @@ fn media_box(page: &Dictionary) -> (f64, f64) {
             for (i, obj) in arr.iter().take(4).enumerate() {
                 dims[i] = match obj {
                     Object::Integer(n) => *n as f64,
-                    Object::Real(r) => *r as f64,
+                    Object::Real(r) => *r,
                     _ => 0.0,
                 };
             }

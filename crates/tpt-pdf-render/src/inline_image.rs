@@ -297,7 +297,7 @@ fn parse_value(content: &[u8], pos: usize) -> Option<(Object, usize)> {
             }
             let text = std::str::from_utf8(&content[p..q]).ok()?;
             let value = if text.contains('.') {
-                Object::Real(text.parse::<f32>().ok()?)
+                Object::Real(text.parse::<f64>().ok()?)
             } else {
                 Object::Integer(text.parse::<i64>().ok()?)
             };

@@ -15,9 +15,7 @@ fn load_document(path: &str) -> Result<Document, lopdf::Error> {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(async move {
-            Document::load(path).await
-        })
+        .block_on(async move { Document::load(path).await })
 }
 
 fn main() {
@@ -35,29 +33,27 @@ fn main() {
             println!("✓ PDF loaded successfully");
             println!("  Version: {:?}", doc.version);
             println!("  Objects: {}", doc.objects.len());
-            
+
             // Count pages
             let pages = doc.get_pages();
             println!("  Pages: {}", pages.len());
-            
+
             // Check for object streams
             let mut obj_stream_count = 0;
-            for (_id, obj) in &doc.objects {
-                if let Object::Stream(stream) = obj {
-                    if let Ok(type_obj) = stream.dict.get(b"Type") {
-                        if let Ok(type_name) = type_obj.as_name() {
-                            if type_name == b"ObjStm" {
-                                obj_stream_count += 1;
-                            }
-                        }
-                    }
+            for obj in doc.objects.values() {
+                if let Object::Stream(stream) = obj
+                    && let Ok(type_obj) = stream.dict.get(b"Type")
+                    && let Ok(type_name) = type_obj.as_name()
+                    && type_name == b"ObjStm"
+                {
+                    obj_stream_count += 1;
                 }
             }
-            
+
             if obj_stream_count > 0 {
                 println!("  Object streams: {}", obj_stream_count);
             }
-            
+
             println!("\nPDF is valid and can be opened!");
         }
         Err(e) => {

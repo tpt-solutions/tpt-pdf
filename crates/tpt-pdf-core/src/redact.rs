@@ -215,7 +215,7 @@ fn read_box(dict: &Dictionary, key: &[u8]) -> Option<RedactRect> {
 fn object_to_f64(o: &Object) -> Option<f64> {
     match o {
         Object::Integer(i) => Some(*i as f64),
-        Object::Real(f) => Some(f64::from(*f)),
+        Object::Real(f) => Some(*f),
         _ => None,
     }
 }
@@ -1057,7 +1057,7 @@ fn build_redact_annot(rect: RedactRect, page_1_indexed: usize) -> Dictionary {
     d.set("Subtype", Object::Name(b"Redact".to_vec()));
     d.set(
         "Rect",
-        Object::Array(rect.iter().map(|v| Object::Real(*v as f32)).collect()),
+        Object::Array(rect.iter().map(|v| Object::Real(*v)).collect()),
     );
     // F = 0x80 (Print) | 0x04 (NoView) | 0x02 (Hidden) = 0x86 = 134
     // We also want NoZoom (0x08) for safety, total 142.
@@ -1799,7 +1799,7 @@ fn apply(m: Matrix, x: f64, y: f64) -> (f64, f64) {
 fn operand_num(o: &Object) -> Option<f64> {
     match o {
         Object::Integer(i) => Some(*i as f64),
-        Object::Real(f) => Some(f64::from(*f)),
+        Object::Real(f) => Some(*f),
         _ => None,
     }
 }
@@ -2086,7 +2086,7 @@ impl ShowBuilder {
     fn keep(&mut self, bytes: &[u8]) {
         if self.pending != 0.0 {
             self.flush_text();
-            self.out.push(Object::Real(self.pending as f32));
+            self.out.push(Object::Real(self.pending));
             self.pending = 0.0;
         }
         self.cur.extend_from_slice(bytes);
@@ -2104,7 +2104,7 @@ impl ShowBuilder {
     fn finish(mut self) -> Vec<Object> {
         self.flush_text();
         if self.pending != 0.0 {
-            self.out.push(Object::Real(self.pending as f32));
+            self.out.push(Object::Real(self.pending));
         }
         self.out
     }

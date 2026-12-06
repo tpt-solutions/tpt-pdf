@@ -13,7 +13,7 @@ keywords = ["pdf", "pdf-parser", "xref", "encryption", "compression"]
 categories = ["parser-implementations", "encoding", "compression", "cryptography"]
 
 [dependencies]
-lopdf = { version = "0.38", default-features = false, features = ["rayon", "jiff"] }
+lopdf = { version = "0.48", default-features = false, features = ["rayon", "jiff"] }
 thiserror = "1"
 serde = { version = "1", features = ["derive"] }
 flate2 = { version = "1", default-features = false, features = ["miniz_oxide"] }
