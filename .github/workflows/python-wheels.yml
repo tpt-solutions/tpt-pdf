@@ -43,7 +43,7 @@ jobs:
         run: |
           cargo build -p tpt-pdf-capi --release
           cp "target/release/${{ matrix.lib }}" crates/tpt-pdf-bindings/python/tpt_pdf/
-      - uses: pypa/cibuildwheel@v2.23.0
+      - uses: pypa/cibuildwheel@v4.3.5
         with:
           package-dir: crates/tpt-pdf-bindings/python
         env:
